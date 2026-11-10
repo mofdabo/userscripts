@@ -1,0 +1,16 @@
+{
+  "name": "scratch-2026-11-09-277013",
+  "version": "1.0.0",
+  "description": "A userscript that lets you watch up to four embeds at once on <https://www.destiny.gg/bigscreen>. The per-stream controls follow the [kickstiny](https://github.com/destinygg/kickstiny) controls bar (same `@destinygg/libstiny` tokens: surface, border, radii, mono channel name with a live dot, ghost icon buttons, dark-on-light tooltips). The page buttons reuse the site's own `button button--secondary` classes.",
+  "main": "dgg-multistream.user.js",
+  "scripts": {
+    "test": "node tests/e2e.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "playwright-core": "^1.56.1"
+  }
+}
