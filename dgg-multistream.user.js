@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         DGG Bigscreen Multi-Stream
 // @namespace    dgg-multistream
-// @version      1.2.0
+// @version      1.4.0
 // @description  Watch several embeds at once on destiny.gg/bigscreen. Shift+click embed links, or use Add Stream, to add streams to a grid.
 // @match        https://www.destiny.gg/bigscreen*
 // @match        https://destiny.gg/bigscreen*
 // @match        https://www.youtube.com/embed/*
 // @match        https://www.youtube-nocookie.com/embed/*
+// @match        https://player.twitch.tv/*
+// @match        https://player.kick.com/*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
@@ -16,11 +18,11 @@
   if (window.__dggMulti) return; // guard against double-injection
   window.__dggMulti = true;
 
-  // Inside a YouTube embed (on destiny.gg): swap YouTube's controls for kickstiny-style ones.
-  if (/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) {
-    youtubeControls();
-    return;
-  }
+  // Inside a player frame on destiny.gg: kickstiny-style controls and the grid's remote control.
+  // (Each does nothing unless the frame really sits on destiny.gg.)
+  if (/(^|\.)youtube(-nocookie)?\.com$/.test(location.hostname)) { youtubeControls(); return; }
+  if (location.hostname === 'player.twitch.tv') { ivsPlayerControls('twitch'); return; }
+  if (location.hostname === 'player.kick.com') { ivsPlayerControls('kick'); return; }
 
   const MAX_STREAMS = 4;
   const STORE_KEY = 'dggMulti.list';
@@ -36,10 +38,11 @@
   const load = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
 
-  let list = load(STORE_KEY, []).filter((k) => typeof k === 'string').slice(0, MAX_STREAMS);
+  let list = load(STORE_KEY, []).filter((k) => typeof k === 'string' && k.includes('/')).slice(0, MAX_STREAMS);
   if (list.length < 2) list = []; // a single saved stream is just the normal player
   try { localStorage.removeItem('dggMulti.mode'); } catch { /* old "Click to Add" setting, no longer used */ }
   let focusKey = load(FOCUS_KEY, null);
+  let layoutMode = load('dggMulti.layout', 'grid') === 'pip' ? 'pip' : 'grid'; // 'grid' or picture-in-picture
   let audioKey = load(AUDIO_KEY, null); // the one stream that plays sound
   const volumes = load(VOLUME_KEY, {}) || {}; // key -> 0..100
   let nativeSaved = null; // native iframe src before we blanked it
@@ -49,11 +52,25 @@
     save(FOCUS_KEY, focusKey === CURRENT ? null : focusKey);
     save(AUDIO_KEY, audioKey === CURRENT ? null : audioKey);
     save(VOLUME_KEY, volumes);
+    save('dggMulti.layout', layoutMode);
   };
 
   // ---------- embed key helpers ----------
-  const normKey = (k) => decodeURIComponent(k).replace(/\/+$/, '');
   const splitKey = (key) => { const i = key.indexOf('/'); return [key.slice(0, i), key.slice(i + 1)]; };
+  // One spelling per stream, so "kick/AnythingElse" and "kick/anythingelse" are the same entry.
+  // Channel names are case-insensitive; YouTube IDs and Facebook paths are not.
+  const canon = (key) => {
+    if (!key || key === CURRENT) return key;
+    const [p, id] = splitKey(key);
+    const platform = p.toLowerCase();
+    return `${platform}/${platform === 'youtube' || platform === 'facebook' ? id : id.toLowerCase()}`;
+  };
+  const normKey = (k) => canon(decodeURIComponent(k).replace(/\/+$/, ''));
+  // Saved grids from older versions may hold the same stream in two spellings.
+  list = [...new Set(list.map(canon))];
+  if (list.length < 2) list = [];
+  focusKey = focusKey && canon(focusKey);
+  audioKey = audioKey && canon(audioKey);
   const keyFromHref = (href) => {
     if (!href) return null;
     try {
@@ -123,6 +140,24 @@
 
   const nativeFrame = () => document.querySelector('#embed > iframe.embed-frame');
 
+  // The reverse of MAP: which stream a player address plays (null if unknown).
+  function keyFromPlayerUrl(src) {
+    let u;
+    try { u = new URL(src, location.href); } catch { return null; }
+    const p = u.pathname.split('/').filter(Boolean);
+    const q = (k) => u.searchParams.get(k);
+    let key = null;
+    if (u.hostname === 'player.twitch.tv') key = q('channel') ? `twitch/${q('channel')}` : q('video') ? `twitch-vod/${q('video').replace(/^v/, '')}` : null;
+    else if (u.hostname === 'clips.twitch.tv' && q('clip')) key = `twitch-clip/${q('clip')}`;
+    else if (/(^|\.)youtube(-nocookie)?\.com$/.test(u.hostname) && p[0] === 'embed' && p[1]) key = `youtube/${p[1]}`;
+    else if (u.hostname === 'player.kick.com' && p[0]) key = `kick/${decodeURIComponent(p[0])}`;
+    else if (/(^|\.)destiny\.gg$/.test(u.hostname) && p[0] === 'api' && p[1] === 'kick' && p[2] === 'vod' && p[4]) key = `kick-vod/${p[3]}/${p[4]}`;
+    else if (/(^|\.)rumble\.com$/.test(u.hostname) && p[0] === 'embed' && p[1]) key = `rumble/${p[1]}`;
+    else if (u.hostname === 'player.vimeo.com' && p[0] === 'video' && p[1]) key = `vimeo/${p[1]}`;
+    else if (u.hostname === 'player.angelthump.com' && q('channel')) key = `angelthump/${q('channel')}`;
+    return key ? canon(key) : null;
+  }
+
   function resolveUrl(key) {
     if (cache.has(key)) return cache.get(key);
     const [platform, rest] = splitKey(key);
@@ -133,15 +168,22 @@
 
   // ---------- player control ----------
   // YouTube and Twitch players accept mute/volume commands over postMessage, so switching the
-  // sound is instant. Other players (Kick, Rumble, …) have no such API: they get a mute flag in
-  // their URL, and switching the sound reloads them.
+  // sound is instant. Kick has no such API of its own, but this script also runs inside Kick's
+  // player (see the end of the file) and takes the same commands there; until that copy answers,
+  // and for everything else (Rumble, Vimeo, …), a mute flag in the URL means switching the sound
+  // reloads the player.
   const YT_ORIGIN = 'https://www.youtube.com';
   const TW_ORIGIN = 'https://player.twitch.tv';
+  const KICK_ORIGIN = 'https://player.kick.com';
+  const ORIGIN_OF = { youtube: YT_ORIGIN, twitch: TW_ORIGIN, kick: KICK_ORIGIN };
   const kindOf = (url) => {
     if (/^https:\/\/www\.youtube\.com\/embed\//.test(url)) return 'youtube';
     if (url.startsWith(TW_ORIGIN + '/')) return 'twitch';
+    if (url.startsWith(KICK_ORIGIN + '/')) return 'kick';
     return 'reload';
   };
+  // Can we change this player's sound without reloading it?
+  const hasAudioApi = (p) => p.kind === 'youtube' || p.kind === 'twitch' || (p.kind === 'kick' && p.inFrame);
 
   function srcFor(key) {
     const url = resolveUrl(key);
@@ -164,13 +206,19 @@
     if (t.player.kind === 'youtube') w.postMessage(JSON.stringify(msg), YT_ORIGIN);
     else if (t.player.kind === 'twitch') w.postMessage(msg, TW_ORIGIN);
   }
+  // Commands for this script's own copy running inside the player frame.
+  function postInFrame(t, cmd) {
+    const w = t.frame.contentWindow;
+    const origin = ORIGIN_OF[t.player.kind];
+    if (w && origin) w.postMessage({ dggm: 1, cmd }, origin);
+  }
   // Push this tile's wanted mute/volume to its player.
   function applyAudio(key) {
     const t = tiles.get(key);
     if (!t || t.blocked) return;
     const muted = key !== audioKey;
     const vol = volumes[key] ?? 100;
-    if (t.player.kind === 'reload') {
+    if (!hasAudioApi(t.player)) {
       const src = srcFor(key);
       if (src && t.frame.src !== src) t.frame.src = src;
       return;
@@ -180,14 +228,34 @@
     if (t.player.kind === 'youtube') {
       post(t, { event: 'command', func: muted ? 'mute' : 'unMute', args: [] });
       post(t, { event: 'command', func: 'setVolume', args: [vol] });
-    } else {
+    } else if (t.player.kind === 'twitch') {
       post(t, { namespace: 'twitch-embed-player-proxy', eventName: 10, params: muted }); // SetMuted
       post(t, { namespace: 'twitch-embed-player-proxy', eventName: 11, params: vol / 100 }); // SetVolume
+    } else {
+      postInFrame(t, { muted, volume: vol });
     }
   }
 
+  // Small tiles ask their player for at most 480p; the stream you hear, and big tiles, keep full
+  // quality. (Players only follow this while their own quality setting is Auto.)
+  const SMALL_TILE = 640;
+  function applyQuality(key, force = false) {
+    const t = tiles.get(key);
+    if (!t || t.blocked) return;
+    const want = key !== audioKey && t.el.clientWidth > 0 && t.el.clientWidth < SMALL_TILE ? 'low' : 'none';
+    if (t.player.cap === want && !force) return;
+    t.player.cap = want;
+    if (t.player.inFrame) postInFrame(t, { cap: want });
+    else if (t.player.kind === 'twitch') {
+      // Without this script inside Twitch's player, fall back to Twitch's own embed API.
+      const q = (t.player.twQualities || []).filter((x) => x.height && x.height <= 480).sort((x, y) => y.height - x.height)[0];
+      post(t, { namespace: 'twitch-embed-player-proxy', eventName: 8, params: want === 'low' && q ? q.group : 'auto' }); // SetQuality
+    }
+  }
+  const applyQualityAll = () => { for (const k of tiles.keys()) applyQuality(k); };
+
   function onPlayerMessage(ev) {
-    if (ev.origin !== YT_ORIGIN && ev.origin !== TW_ORIGIN) return;
+    if (ev.origin !== YT_ORIGIN && ev.origin !== TW_ORIGIN && ev.origin !== KICK_ORIGIN) return;
     for (const [key, t] of tiles) {
       if (ev.source !== t.frame.contentWindow) continue;
       let d = ev.data;
@@ -195,7 +263,14 @@
       if (!d || typeof d !== 'object') return;
       const p = t.player;
       const wasReady = p.ready;
-      if (p.kind === 'youtube') {
+      if (d.dggm === 1 && d.state) {
+        // This script's copy inside the player: it takes commands and reports state.
+        const first = !p.inFrame;
+        p.inFrame = true;
+        Object.assign(p.reported, d.state);
+        if (p.kind === 'kick') p.ready = true;
+        if (first) { applyQuality(key, true); if (p.kind === 'kick') { applyAudio(key); updateTileState(); } }
+      } else if (p.kind === 'youtube') {
         p.ready = true;
         const info = d.info || {};
         if ('muted' in info) p.reported.muted = info.muted;
@@ -204,6 +279,11 @@
         if (d.eventName === 'UPDATE_STATE' && d.params) {
           if ('muted' in d.params) p.reported.muted = d.params.muted;
           if ('volume' in d.params) p.reported.volume = Math.round(d.params.volume * 100);
+          if (Array.isArray(d.params.qualitiesAvailable) && d.params.qualitiesAvailable.length) {
+            const had = (p.twQualities || []).length;
+            p.twQualities = d.params.qualitiesAvailable;
+            if (!had && !p.inFrame) applyQuality(key, true);
+          }
           if ('muted' in d.params) p.ready = true; // it reports audio state, so it accepts audio commands
         } else if (d.namespace === 'twitch-embed') {
           if (d.eventName === 'ready' || d.eventName === 'video.ready') p.ready = true;
@@ -211,10 +291,12 @@
           if (d.eventName === 'online' || d.eventName === 'playing') setStatus(key, null);
         }
       }
-      if (p.ready && !wasReady) applyAudio(key);
+      if (p.ready && !wasReady) { applyAudio(key); applyQuality(key, true); }
       // Right after we change the sound, make sure the player really followed (it can miss a
       // command while starting up). Outside that window, the player's own controls are left alone.
-      if (p.ready && Date.now() < (p.guardUntil || 0) && 'muted' in p.reported && p.reported.muted !== (key !== audioKey) && !p.correcting) {
+      const wrongMute = 'muted' in p.reported && p.reported.muted !== (key !== audioKey);
+      const wrongVolume = key === audioKey && 'volume' in p.reported && Math.abs(p.reported.volume - (volumes[key] ?? 100)) > 1;
+      if (hasAudioApi(p) && p.ready && Date.now() < (p.guardUntil || 0) && (wrongMute || wrongVolume) && !p.correcting) {
         p.correcting = true;
         setTimeout(() => { p.correcting = false; applyAudio(key); }, 300);
       }
@@ -337,6 +419,7 @@
     volX: '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>',
     max: '<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>',
     min: '<path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/>',
+    pip: '<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>',
     main: '<path d="M7 17V7h10"/><path d="M17 17 7 7"/>',
     ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
   };
@@ -367,6 +450,14 @@
 
   .dggm-grid-host { position: absolute; inset: 0; z-index: 5; }
   .dggm-grid { position: absolute; inset: 0; display: grid; gap: 2px; background: #111113; }
+  /* Picture in picture: stream 1 fills the player, the others float as small windows. */
+  .dggm-grid--pip { display: block; }
+  .dggm-grid--pip > .dggm-tile { position: absolute; }
+  .dggm-grid--pip > .dggm-tile--main { inset: 0; }
+  .dggm-grid--pip > .dggm-tile--main .dggm-bar { z-index: 6; } /* above the small windows if it has to overlap them */
+  .dggm-tile--pip { z-index: 4; border-radius: .5rem; overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .55), 0 0 0 1px var(--dggm-border);
+    transition: top 200ms var(--dggm-ease), left 200ms var(--dggm-ease), width 200ms var(--dggm-ease), height 200ms var(--dggm-ease); }
   .dggm-tile { position: relative; min-width: 0; min-height: 0; background: #000; }
   .dggm-tile > iframe { width: 100%; height: 100%; border: 0; display: block; }
   .dggm-tile--audio { box-shadow: inset 0 0 0 1px var(--dggm-border); }
@@ -376,7 +467,7 @@
   .dggm-tile--blocked .dggm-status { display: flex; }
   /* Offline: players show their own offline screen, so we only label the corner chip. */
   .dggm-handle__text { display: none; font: 600 .75rem/1 var(--dggm-sans); }
-  .dggm-tile--offline .dggm-handle { width: auto; padding: 0 .5rem 0 .625rem; gap: .375rem; }
+  .dggm-tile--offline .dggm-handle { width: auto; padding: 0 .625rem; gap: .375rem; }
   .dggm-tile--offline .dggm-handle__text { display: inline; }
   .dggm-status__card { display: flex; align-items: center; gap: .5rem; max-width: calc(100% - 2rem); box-sizing: border-box;
     background: rgba(24, 25, 27, .92); border: 1px solid var(--dggm-border); border-radius: .5rem; padding: .5rem .75rem;
@@ -388,24 +479,36 @@
     overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .dggm-tile--offline .dggm-info__dot, .dggm-tile--blocked .dggm-info__dot { animation: none; background-color: var(--dggm-fg-subtle); }
 
-  /* Edge tab: always visible, shows whether this stream has the sound, and is where the controls
-     open from. It sits on the middle of the tile's right edge because YouTube, Twitch and Kick all
-     put their own controls in the corners and along the top and bottom. The players are
-     cross-origin iframes, so the page never learns the pointer is over a tile (:hover on the tile
-     doesn't fire); the tab catches the pointer instead, and only it blocks the player underneath. */
+  /* Top tab: a small pull-down handle hanging from the middle of the tile's top edge. Always
+     visible; shows whether this stream has the sound, and is where the controls open from. Top
+     centre keeps it off the picture and away from the corners, where players put their own badges
+     (Twitch LIVE, Kick's HD link). The players are cross-origin iframes, so the page never learns
+     the pointer is over a tile (:hover on the tile doesn't fire); the tab catches the pointer
+     instead, and only it blocks the player underneath. */
   .dggm-handle {
-    position: absolute; right: 0; top: 50%; transform: translateY(-50%); z-index: 2; box-sizing: border-box;
-    width: 1.75rem; height: 2.75rem; display: flex; align-items: center; justify-content: center;
-    background-color: var(--dggm-surface); border: 1px solid var(--dggm-border); border-right: 0;
-    border-radius: .5rem 0 0 .5rem; color: var(--dggm-fg-subtle); opacity: .75; cursor: pointer;
+    position: absolute; top: 0; left: calc((100% - var(--dggm-occ, 0px)) / 2); transform: translateX(-50%); z-index: 2; box-sizing: border-box;
+    width: 2.75rem; height: 1.5rem; display: flex; align-items: center; justify-content: center;
+    background-color: var(--dggm-surface); border: 1px solid var(--dggm-border); border-top: 0;
+    border-radius: 0 0 .5rem .5rem; color: var(--dggm-fg-subtle); opacity: .75; cursor: pointer;
     transition: opacity 200ms var(--dggm-ease);
   }
+  .dggm-handle svg { width: 14px; height: 14px; }
+  /* The tab is also a drag handle: drop it on another stream to swap their places. */
+  .dggm-handle { cursor: grab; touch-action: none; }
+  .dggm-tile--dragging .dggm-handle { opacity: .35; }
+  .dggm-drag-ghost { position: absolute; z-index: 8; transform: none; opacity: 1; cursor: grabbing; pointer-events: none;
+    border-top: 1px solid var(--dggm-border); border-radius: .5rem; color: var(--dggm-fg); box-shadow: 0 6px 16px rgba(0, 0, 0, .5); }
+  .dggm-grid--dragging .dggm-bar { opacity: 0 !important; pointer-events: none !important; }
+  .dggm-drag-shield { position: absolute; inset: 0; z-index: 7; cursor: grabbing; touch-action: none; }
+  .dggm-tile--dragging > iframe { opacity: .5; }
+  .dggm-tile--drop::after { content: ""; position: absolute; inset: 0; z-index: 5; pointer-events: none;
+    box-shadow: inset 0 0 0 3px var(--dggm-accent); background: rgba(0, 144, 255, .08); }
   .dggm-tile--audio .dggm-handle { color: var(--dggm-fg); opacity: 1; }
   .dggm-handle:hover { opacity: 1; }
 
   /* kickstiny .controls-bar, opening from the tab */
   .dggm-bar {
-    position: absolute; right: .25rem; top: 50%; transform: translateY(-50%); z-index: 3; max-width: calc(100% - .5rem); box-sizing: border-box;
+    position: absolute; top: calc(1.5rem - 1px); left: calc((100% - var(--dggm-bar-occ, 0px)) / 2); transform: translateX(-50%); z-index: 3; max-width: calc(100% - var(--dggm-bar-occ, 0px) - .5rem); box-sizing: border-box;
     display: flex; align-items: center; justify-content: space-between; gap: .25rem;
     background-color: var(--dggm-surface); border: 1px solid var(--dggm-border);
     border-radius: .5rem; padding: .25rem; color: var(--dggm-fg); font: 600 .88rem/1.25rem var(--dggm-sans);
@@ -443,7 +546,14 @@
   .dggm-icon-btn--remove { height: 2rem; border-radius: .5rem; color: var(--dggm-fg-subtle); }
   .dggm-icon-btn--remove svg { width: 16px; height: 16px; }
   .dggm-icon-btn--remove:hover { color: var(--dggm-danger); }
-  .dggm-btn-main[hidden], .dggm-slider[hidden] { display: none; }
+  .dggm-btn-main[hidden], .dggm-btn-focus[hidden], .dggm-slider[hidden] { display: none; }
+  /* Add / PiP / Exit on stream 1's bar, only while the site hides its button row (Cinema Mode, short player) */
+  .dggm-btn-theater { display: none; height: 2rem; border-radius: .5rem; }
+  .dggm-btn-theater svg { width: 16px; height: 16px; }
+  :host(.dggm-theater) .dggm-btn-theater { display: inline-flex; }
+  /* Grid-wide buttons live on stream 1's bar only, so every bar isn't crowded with them. */
+  :host(.dggm-theater) .dggm-tile:not(.dggm-tile--first) .dggm-btn-theater { display: none; }
+  .dggm-btn-theater[aria-pressed="true"] { background-color: var(--dggm-pressed); color: var(--dggm-fg); }
 
   /* kickstiny .slider (volume) */
   .dggm-slider { -webkit-appearance: none; appearance: none; width: 5rem; height: 1.25rem; margin: 0 .25rem; padding: 0;
@@ -457,15 +567,24 @@
   .dggm-slider::-moz-range-progress { height: 3px; border-radius: 999px; background: var(--dggm-fg); }
   .dggm-slider::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; border-radius: 10px; background: var(--dggm-fg); }
 
-  /* kickstiny .tooltip (below the button, since the bar sits at the top of the tile) */
-  .dggm-icon-btn[data-tip]::after {
-    content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; z-index: 3;
+  /* kickstiny .tooltip. One per bar, centred under it, wrapping to the bar's
+     width: whichever button it describes, it stays inside the stream (never cut off at a screen
+     edge or spilling into the next stream). The bar copies the hovered button's data-tip. */
+  .dggm-bar::after {
+    content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 3;
+    width: max-content; max-width: 100%; box-sizing: border-box;
     background-color: var(--dggm-tip-bg); color: var(--dggm-tip-fg); font: 600 .75rem/1.125rem var(--dggm-sans);
-    padding: .25rem .5rem; border-radius: .375rem; white-space: nowrap; pointer-events: none;
+    padding: .25rem .5rem; border-radius: .375rem; white-space: normal; text-align: left; pointer-events: none;
     opacity: 0; transition: opacity 150ms ease;
   }
-  .dggm-icon-btn[data-tip]:hover::after, .dggm-icon-btn[data-tip]:focus-visible::after { opacity: 1; }
+  .dggm-bar.dggm-bar--tip::after { opacity: 1; }
 
+  /* Buttons in a row under the title. The site already does this in wide windows; in portrait or
+     narrow windows it moves them into a column beside the title, which we undo. */
+  @media (orientation: portrait), (max-width: 40rem) {
+    #stream-controls { flex-direction: column !important; justify-content: center; }
+    #control-buttons { flex-direction: row !important; align-self: flex-start !important; }
+  }
   /* smaller tiles: drop the platform, then button text (tooltips still explain), then the name */
   .dggm-tile--compact .dggm-info__meta { display: none; }
   .dggm-tile--narrow .dggm-btn-text { display: none; }
@@ -474,11 +593,14 @@
   .dggm-tile--tiny .dggm-bar__left, .dggm-tile--tiny .dggm-bar__sep { display: none; }
   .dggm-tile--tiny .dggm-bar { justify-content: flex-end; }
   .dggm-tile--tiny .dggm-slider { display: none; }
+  /* Smallest tiles: Enlarge, Main and Remove go (F enlarges, drag the tab to swap, Exit leaves). */
+  .dggm-tile--mini .dggm-btn-focus, .dggm-tile--mini .dggm-btn-main, .dggm-tile--mini .dggm-icon-btn--remove { display: none; }
 
   /* page controls live in the site's own #control-buttons row and use its button classes */
   .dggm-page-btn .dggm-count { font: 700 .75rem/1.125rem var(--dggm-mono); color: #afb3ba; background: #212225;
     border-radius: 999px; padding: 0 .375rem; margin-left: .125rem; }
-  .dggm-page-btn[aria-expanded="true"] { background-color: #212225; }
+  .dggm-page-btn[aria-expanded="true"], .dggm-page-btn[aria-pressed="true"] { background-color: #212225; }
+  .dggm-page-btn[aria-pressed="true"] { box-shadow: 0 0 0 1px #edeef0; }
   .dggm-floating { position: absolute; top: .5rem; right: .5rem; z-index: 6; display: flex; gap: .25rem;
     background: #18191b; border: 1px solid #363a3f; border-radius: .5rem; padding: .25rem; }
 
@@ -513,10 +635,13 @@
   /* chat embed links that are already in your grid */
   a.dggm-in-grid { outline: 2px solid #0090ff; outline-offset: 1px; border-radius: 4px; }
 
-  /* kickstiny-style toast */
-  .dggm-toast { position: absolute; top: 3.5rem; left: 50%; transform: translateX(-50%); z-index: 7;
+  /* kickstiny-style toast, shown where the site shows its own notifications (top centre of the
+     window, #toast-wrapper), so it never sits on a player's own top bar. */
+  .dggm-toast { position: fixed; top: 1rem; left: 50%; transform: translateX(-50%); z-index: 1001;
+    max-width: calc(100vw - 2rem); overflow: hidden; text-overflow: ellipsis;
     background-color: #edeef0; color: #111113; font: 600 .75rem/1.125rem Inter, system-ui, sans-serif;
     padding: .25rem .5rem; border-radius: .375rem; pointer-events: none; white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
     animation: dggm-toast 1.8s var(--dggm-ease, ease) forwards; }
   @keyframes dggm-toast { 0% { opacity: 0; } 10%, 80% { opacity: 1; } 100% { opacity: 0; } }
   `;
@@ -575,14 +700,20 @@
   }
 
   function toast(msg) {
-    const e = embedEl();
-    if (!e) return;
+    document.querySelectorAll('.dggm-toast').forEach((x) => x.remove()); // one at a time
     const t = document.createElement('div');
-    t.className = 'dggm-toast';
+    t.className = 'dggm-root dggm-toast';
+    t.setAttribute('role', 'status');
     t.textContent = msg;
-    e.appendChild(t);
+    document.body.appendChild(t);
     setTimeout(() => t.remove(), 1900);
   }
+  // A readable name for messages: YouTube IDs mean nothing until the title has loaded.
+  const shortName = (key) => {
+    const [p, id] = splitKey(key);
+    const n = describe(key).name;
+    return p === 'youtube' && n === id ? 'YouTube video' : n;
+  };
 
   function iconBtn(name, tip, onClick) {
     const b = document.createElement('button');
@@ -685,7 +816,9 @@
     const r = popAnchor.getBoundingClientRect();
     const w = pop.offsetWidth;
     const h = pop.offsetHeight;
-    const left = Math.max(8, Math.min(r.left, innerWidth - w - 8));
+    // Line up with the button's left edge; if that runs off screen (button in the site's right-hand
+    // column), line up with its right edge instead, so the popover still reads as the button's.
+    const left = Math.max(8, r.left + w <= innerWidth - 8 ? r.left : Math.min(r.right - w, innerWidth - w - 8));
     const below = r.bottom + 8;
     const top = below + h <= innerHeight - 8 || r.top < h + 16 ? Math.min(below, innerHeight - h - 8) : r.top - h - 8;
     pop.style.left = `${left}px`;
@@ -709,7 +842,9 @@
   }
   const togglePopover = (anchor) => (pop && !pop.hidden ? closePopover() : openPopover(anchor));
   document.addEventListener('mousedown', (ev) => {
-    if (pop && !pop.hidden && !pop.contains(ev.target) && !(popAnchor && popAnchor.contains(ev.target))) closePopover();
+    // composedPath sees into the grid's shadow root (the Add button on a stream bar lives there)
+    const path = ev.composedPath();
+    if (pop && !pop.hidden && !path.includes(pop) && !(popAnchor && path.includes(popAnchor))) closePopover();
   }, true);
   window.addEventListener('resize', placePopover);
   window.addEventListener('scroll', placePopover, true);
@@ -721,31 +856,41 @@
     const count = document.createElement('span');
     count.className = 'dggm-count';
     add.append(count);
+    const pipBtn = pageBtn('pip', 'Picture in Picture', 'One stream full size, the others in small windows', () => toggleLayout());
     const exit = pageBtn('square', 'Exit Grid', 'Close the grid and keep watching one stream (Esc)', () => clearGrid());
     const hostRow = document.getElementById('control-buttons');
     if (hostRow) {
       const wrap = document.createElement('span');
       wrap.className = 'dggm-root dggm-page';
       wrap.style.display = 'contents';
-      wrap.append(add, exit);
+      wrap.append(add, pipBtn, exit);
       hostRow.append(wrap); // after the site's own buttons, so Subscribe stays first
-      pageControls = { wrap, add, count, exit };
+      pageControls = { wrap, add, count, pipBtn, exit };
     } else {
       // Fallback if the site's control row isn't there: a kickstiny-style bar on the player.
       const wrap = document.createElement('div');
       wrap.className = 'dggm-root dggm-floating';
       const a = iconBtn('plus', 'Add stream', () => togglePopover(a));
+      const pp = iconBtn('pip', 'Picture in Picture', () => toggleLayout());
       const x = iconBtn('square', 'Exit grid', () => clearGrid());
-      wrap.append(a, x);
+      wrap.append(a, pp, x);
       embedEl().appendChild(wrap);
-      pageControls = { wrap, add: a, count: null, exit: x };
+      pageControls = { wrap, add: a, count: null, pipBtn: pp, exit: x };
     }
   }
 
+  function toggleLayout() {
+    layoutMode = layoutMode === 'pip' ? 'grid' : 'pip';
+    persist();
+    render();
+  }
+
   function updatePageControls() {
-    const { wrap, count, exit } = pageControls;
+    const { wrap, count, pipBtn, exit } = pageControls;
     if (!wrap.isConnected) return;
     exit.style.display = gridActive() ? '' : 'none';
+    pipBtn.style.display = gridActive() ? '' : 'none';
+    pipBtn.setAttribute('aria-pressed', String(layoutMode === 'pip'));
     if (count) {
       count.textContent = `${list.length}/${MAX_STREAMS}`;
       count.style.display = gridActive() ? '' : 'none';
@@ -753,6 +898,12 @@
   }
 
   // ---------- layout ----------
+  let layoutQueued = false;
+  function scheduleLayout() {
+    if (layoutQueued) return;
+    layoutQueued = true;
+    requestAnimationFrame(() => { layoutQueued = false; if (grid && grid.isConnected) { syncTheater(); layout(); } });
+  }
   function layout() {
     const n = list.length;
     const e = embedEl();
@@ -762,7 +913,41 @@
     grid.style.gridTemplateRows = '';
     const place = (t, col, row) => { t.el.style.gridColumn = col; t.el.style.gridRow = row; };
     // Tiles are placed with CSS, never reordered in the DOM: moving an iframe reloads it.
-    if (focusIdx >= 0) {
+    const pip = layoutMode === 'pip';
+    grid.classList.toggle('dggm-grid--pip', pip);
+    for (const t of tiles.values()) {
+      t.el.classList.remove('dggm-tile--main', 'dggm-tile--pip');
+      for (const prop of ['left', 'top', 'width', 'height']) t.el.style[prop] = '';
+      t.el.style.removeProperty('--dggm-occ');
+      t.el.style.removeProperty('--dggm-bar-occ');
+      t.occ = 0;
+    }
+    if (pip) {
+      // Stream 1 fills the player; the rest are small 16:9 windows stacked up the right-hand side,
+      // above the bottom band where players keep their own controls.
+      const W = grid.clientWidth, H = grid.clientHeight;
+      const m = 12, gap = 8, bottom = Math.min(72, H * 0.14), k = n - 1;
+      let w = Math.max(160, Math.min(360, W * 0.24));
+      let h = (w * 9) / 16;
+      const room = H - m - bottom;
+      if (k * h + (k - 1) * gap > room) { h = Math.max(60, (room - (k - 1) * gap) / k); w = (h * 16) / 9; }
+      list.forEach((k2, i) => {
+        const t = tiles.get(k2);
+        if (!t) return;
+        place(t, '', '');
+        if (i === 0) {
+          t.el.classList.add('dggm-tile--main');
+          // If the small windows reach up to the top, centre this stream's tab and bar in the space
+          // left of them, so the windows don't cover its buttons.
+          const highest = H - bottom - h - (k - 1) * (h + gap);
+          t.occ = highest < 96 ? Math.round(w + 2 * m) : 0;
+          if (t.occ) t.el.style.setProperty('--dggm-occ', `${t.occ}px`);
+          return;
+        }
+        t.el.classList.add('dggm-tile--pip');
+        Object.assign(t.el.style, { left: `${Math.round(W - m - w)}px`, top: `${Math.round(H - bottom - h - (i - 1) * (h + gap))}px`, width: `${Math.round(w)}px`, height: `${Math.round(h)}px` });
+      });
+    } else if (focusIdx >= 0) {
       if (tall) { grid.style.gridTemplateRows = '3fr 1fr'; grid.style.gridTemplateColumns = `repeat(${n - 1}, 1fr)`; }
       else { grid.style.gridTemplateColumns = '3fr 1fr'; grid.style.gridTemplateRows = `repeat(${n - 1}, 1fr)`; }
       let slot = 1;
@@ -791,16 +976,42 @@
       grid.style.gridTemplateRows = '1fr 1fr';
       list.forEach((k, i) => { const t = tiles.get(k); if (t) place(t, String((i % 2) + 1), String(Math.floor(i / 2) + 1)); });
     }
-    requestAnimationFrame(sizeClasses);
+    scheduleSize();
+  }
+  let sizeQueued = false;
+  let sizeLater = 0;
+  function scheduleSize() {
+    if (sizeQueued) return;
+    sizeQueued = true;
+    requestAnimationFrame(() => { sizeQueued = false; sizeClasses(); });
+    // Once more after tiles finish their 200ms move/resize (picture in picture animates them).
+    clearTimeout(sizeLater);
+    sizeLater = setTimeout(sizeClasses, 260);
   }
 
+  // How much the bar shows depends on what fits, not on fixed widths: a long YouTube title or a
+  // zoomed page changes that. Start from the fullest bar and step down until it fits the tile:
+  // drop the platform name, then button text (tooltips still explain), then the channel name.
+  const BAR_STEPS = ['', 'dggm-tile--compact', 'dggm-tile--narrow', 'dggm-tile--tiny', 'dggm-tile--mini'];
   function sizeClasses() {
     for (const t of tiles.values()) {
-      const w = t.el.clientWidth;
-      t.el.classList.toggle('dggm-tile--compact', w < 560); // drop the platform name
-      t.el.classList.toggle('dggm-tile--narrow', w < 480); // icon-only buttons (tooltips explain)
-      t.el.classList.toggle('dggm-tile--tiny', w < 280); // drop the channel name and slider
+      const right = t.bar.querySelector('.dggm-bar__right');
+      const tryFit = (occ) => {
+        // occ: space on the right taken by picture-in-picture windows, which the bar keeps clear of.
+        if (occ) t.el.style.setProperty('--dggm-bar-occ', `${occ}px`); else t.el.style.removeProperty('--dggm-bar-occ');
+        const room = t.el.clientWidth - occ - 8; // the bar keeps .25rem from each edge
+        const fits = () => t.bar.scrollWidth <= room && right.scrollWidth <= right.clientWidth + 1;
+        let step = 0;
+        const apply = () => BAR_STEPS.forEach((c, i) => c && t.el.classList.toggle(c, i <= step));
+        apply();
+        while (step < BAR_STEPS.length - 1 && !fits()) { step++; apply(); }
+        return fits();
+      };
+      // If the space beside the windows is too small, use the full width: the bar then opens over
+      // the windows (only while it's up).
+      if (!tryFit(t.occ || 0) && t.occ) tryFit(0);
     }
+    applyQualityAll(); // sizes may have changed
   }
 
   // ---------- tiles ----------
@@ -832,28 +1043,54 @@
     const mainBtn = labelBtn('main', 'Main', 'Make this the main stream: slot 1, shown in the page title', () => setMain(key), 'dggm-btn-main');
     const removeBtn = iconBtn('x', 'Remove from grid', () => removeStream(key));
     removeBtn.classList.add('dggm-icon-btn--remove');
-    right.append(audioBtn, slider, focusBtn, mainBtn, removeBtn);
+    // When the site hides its button row (Cinema Mode, or a short player e.g. a zoomed-in page),
+    // the bar carries Add, Picture in Picture and Exit instead.
+    const theaterAdd = iconBtn('plus', 'Add a stream', () => togglePopover(theaterAdd));
+    const theaterPip = iconBtn('pip', 'Picture in Picture', () => toggleLayout());
+    const theaterExit = iconBtn('square', 'Exit grid (Esc)', () => clearGrid());
+    for (const b of [theaterAdd, theaterPip, theaterExit]) b.classList.add('dggm-btn-theater');
+    right.append(audioBtn, slider, focusBtn, mainBtn, theaterAdd, theaterPip, theaterExit, removeBtn);
     const sep = document.createElement('span');
     sep.className = 'dggm-bar__sep';
     bar.append(left, sep, right);
+    // The bar shows one tooltip for whichever of its buttons is hovered or focused.
+    const tipOn = (ev) => {
+      const b = ev.target.closest && ev.target.closest('[data-tip]');
+      if (!b || !bar.contains(b)) return;
+      bar.dataset.tip = b.dataset.tip;
+      bar.classList.add('dggm-bar--tip');
+    };
+    const tipOff = (ev) => {
+      const next = ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest('[data-tip]');
+      if (!next || !bar.contains(next)) bar.classList.remove('dggm-bar--tip');
+    };
+    bar.addEventListener('pointerover', tipOn);
+    bar.addEventListener('focusin', (ev) => { if (ev.target.matches(':focus-visible')) tipOn(ev); });
+    bar.addEventListener('pointerout', tipOff);
+    bar.addEventListener('focusout', tipOff);
 
     const status = document.createElement('div');
     status.className = 'dggm-status';
     status.innerHTML = '<div class="dggm-status__card"><span class="dggm-status__icon"></span><span class="dggm-status__text"></span></div>';
 
-    // Always-visible corner handle: shows whether you hear this stream, and opens the bar.
+    // Always-visible top tab: shows whether you hear this stream, opens the bar, and is the drag
+    // handle for swapping places with another stream.
     const handle = document.createElement('div');
     handle.className = 'dggm-handle';
     handle.setAttribute('aria-hidden', 'true');
+    handle.addEventListener('pointerdown', (ev) => startDrag(ev, key));
 
     el.append(frame, status, handle, bar);
     // Show the bar briefly when a stream appears, so people see where its controls live.
     el.classList.add('dggm-tile--peek');
     setTimeout(() => el.classList.remove('dggm-tile--peek'), 3000);
     const src = srcFor(key);
-    const t = { el, frame, left, audioBtn, slider, focusBtn, mainBtn, handle, status, statusKind: null, blocked: false,
+    const t = { el, frame, bar, left, audioBtn, slider, focusBtn, mainBtn, theaterPip, handle, status, statusKind: null, blocked: false,
       player: { kind: src ? kindOf(src) : 'reload', ready: false, reported: {} } };
     tiles.set(key, t);
+    // Anything that changes what the bar shows (a label, the slider appearing once the player reports
+    // in, a late YouTube title) can change what fits.
+    new MutationObserver(scheduleSize).observe(bar, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
     frame.addEventListener('load', () => handshake(key));
     if (src && !bannedReason(key)) frame.src = src;
     refreshTileInfo();
@@ -869,6 +1106,7 @@
       t.left.querySelector('.dggm-info__meta').textContent = resolvable ? d.meta : 'unsupported';
       t.left.title = d.full;
     }
+    scheduleSize(); // a longer name may no longer fit
   }
 
   // Offline / blocked card. `kind` is 'offline', 'blocked' or null.
@@ -916,7 +1154,7 @@
       if (hasAudio) setLabelBtn(t.audioBtn, 'vol', 'Listening', `You’re hearing this stream (key ${i + 1})`);
       else setLabelBtn(t.audioBtn, 'volX', 'Listen', `Hear this stream instead, muting the other (key ${i + 1})`);
       // Volume only for the stream you hear, and only where the player lets us set it.
-      t.slider.hidden = !(hasAudio && t.player.kind !== 'reload');
+      t.slider.hidden = !(hasAudio && hasAudioApi(t.player));
       const vol = volumes[k] ?? 100;
       t.slider.value = String(vol);
       t.slider.style.setProperty('--v', `${vol}%`);
@@ -926,7 +1164,15 @@
       if (focused) setLabelBtn(t.focusBtn, 'min', 'Shrink', 'Back to equal sizes (F)');
       else setLabelBtn(t.focusBtn, 'max', 'Enlarge', hasAudio ? 'Make this stream big, the others small (F)' : 'Make this stream big, the others small');
       t.mainBtn.hidden = i === 0;
+      t.focusBtn.hidden = layoutMode === 'pip'; // in picture-in-picture, Main is what makes a stream big
+      t.theaterPip.setAttribute('aria-pressed', String(layoutMode === 'pip'));
+      t.mainBtn.dataset.tip = layoutMode === 'pip' ? 'Make this the big stream' : 'Make this the main stream: slot 1, shown in the page title';
+      t.mainBtn.setAttribute('aria-label', t.mainBtn.dataset.tip);
+      const hov = t.bar.querySelector("[data-tip]:hover");
+      if (hov) t.bar.dataset.tip = hov.dataset.tip; // keep the tooltip true after a click changes the button
+      t.el.classList.toggle('dggm-tile--first', i === 0);
     });
+    scheduleSize(); // button labels changed
   }
 
   // Move the sound to another stream. YouTube/Twitch switch instantly; other players reload.
@@ -938,6 +1184,7 @@
     applyAudio(prev);
     applyAudio(key);
     updateTileState();
+    applyQualityAll(); // the stream you hear always gets full quality
   }
   function setVolume(key, v) {
     volumes[key] = v;
@@ -952,6 +1199,74 @@
     render();
   }
   // Make a stream slot 1: it leads the layout, and the site's title/badges show it.
+  // Drag a stream's tab onto another stream to swap their places. While the button is down, an
+  // invisible shield covers the grid: otherwise the players' iframes would swallow the pointer
+  // (pointer capture doesn't survive moving over a cross-origin frame).
+  function startDrag(ev, key) {
+    if (ev.button !== 0 || !gridHost) return;
+    const t = tiles.get(key);
+    if (!t) return;
+    ev.preventDefault();
+    const root = gridHost.shadowRoot;
+    const sx = ev.clientX, sy = ev.clientY;
+    let dragging = false;
+    let target = null;
+    const shield = document.createElement('div');
+    shield.className = 'dggm-drag-shield';
+    grid.appendChild(shield);
+    let ghost = null; // a copy of the tab that follows the pointer (the real one stays put, and small windows clip)
+    const g0 = grid.getBoundingClientRect();
+    const h0 = t.handle.getBoundingClientRect();
+    const setTarget = (k) => {
+      if (k === target) return;
+      if (target && tiles.get(target)) tiles.get(target).el.classList.remove('dggm-tile--drop');
+      target = k;
+      if (target && tiles.get(target)) tiles.get(target).el.classList.add('dggm-tile--drop');
+    };
+    const move = (e) => {
+      if (!dragging && Math.hypot(e.clientX - sx, e.clientY - sy) < 6) return;
+      if (!dragging) {
+        dragging = true;
+        t.el.classList.add('dggm-tile--dragging');
+        grid.classList.add('dggm-grid--dragging');
+        ghost = t.handle.cloneNode(true);
+        ghost.className = 'dggm-handle dggm-drag-ghost';
+        grid.appendChild(ghost);
+      }
+      Object.assign(ghost.style, { left: `${h0.left - g0.left + e.clientX - sx}px`, top: `${h0.top - g0.top + e.clientY - sy}px` });
+      const over = root.elementsFromPoint(e.clientX, e.clientY).map((x) => x !== shield && x.closest && x.closest('.dggm-tile')).find((x) => x && x !== t.el);
+      setTarget(over ? over.dataset.key : null);
+    };
+    const finish = (e) => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', finish, true);
+      window.removeEventListener('pointercancel', finish, true);
+      window.removeEventListener('blur', finish);
+      shield.remove();
+      if (ghost) ghost.remove();
+      t.el.classList.remove('dggm-tile--dragging');
+      grid.classList.remove('dggm-grid--dragging');
+      const to = target;
+      setTarget(null);
+      if (dragging && to && e.type === 'pointerup') swapStreams(key, to);
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', finish, true);
+    window.addEventListener('pointercancel', finish, true);
+    window.addEventListener('blur', finish);
+  }
+  function swapStreams(a, b) {
+    const i = list.indexOf(a), j = list.indexOf(b);
+    if (i < 0 || j < 0 || i === j) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    persist();
+    if ((i === 0 || j === 0) && list[0] !== CURRENT) {
+      history.replaceState(null, '', location.pathname + location.search + '#' + list[0]);
+      siteReroute(); // stream 1 changed: the site's title and badges follow
+    }
+    render();
+  }
+
   function setMain(key) {
     const i = list.indexOf(key);
     if (i <= 0) return;
@@ -997,7 +1312,11 @@
       root.append(st, grid);
       e.appendChild(gridHost);
       tiles.clear();
+      // Re-lay out whenever the player box changes size, not just the window: Cinema Mode, browser
+      // zoom, the chat panel being resized. (Picture-in-picture windows are placed in pixels.)
+      new ResizeObserver(scheduleLayout).observe(gridHost);
     }
+    syncTheater();
     if (!list.includes(audioKey)) audioKey = list[0];
     if (focusKey && !list.includes(focusKey)) focusKey = null;
     for (const [k, t] of tiles) if (!list.includes(k)) { t.el.remove(); tiles.delete(k); }
@@ -1005,6 +1324,18 @@
     updateTileState();
     layout();
   }
+
+  // Cinema Mode (the site's theater mode) hides its button row; stream 1's bar then carries Add/PiP/Exit.
+  const streamPanel = document.getElementById('stream-panel');
+  // The site also hides that row itself when the player panel is short (e.g. a zoomed-in page), so
+  // check whether the row is actually showing rather than only looking for Cinema Mode.
+  const syncTheater = () => {
+    if (!gridHost) return;
+    const row = document.getElementById('control-buttons');
+    const rowShowing = !!row && row.getClientRects().length > 0 && getComputedStyle(row).visibility !== 'hidden';
+    gridHost.classList.toggle('dggm-theater', !rowShowing);
+  };
+  if (streamPanel) new MutationObserver(() => { syncTheater(); scheduleLayout(); }).observe(streamPanel, { attributes: true, attributeFilter: ['class'] });
 
   function onFeed() {
     refreshTileInfo();
@@ -1015,17 +1346,22 @@
   // ---------- list operations ----------
   // Returns an error message, or '' when the stream was added.
   function addStream(key) {
+    key = canon(key);
     if (list.includes(key)) { toast('Already in the grid'); return 'Already in your grid'; }
     const reason = bannedReason(key);
     if (reason) { toast(`Blocked on bigscreen: ${reason}`); return `Blocked on bigscreen: ${reason}`; }
     if (list.length >= MAX_STREAMS) { toast(`Grid is full (${MAX_STREAMS} streams max)`); return `Grid is full (${MAX_STREAMS} streams max). Remove one first.`; }
     if (list.length === 0) {
-      const cur = currentHashKey();
+      // The stream already on screen becomes tile 1. With no #platform/id in the address (Destiny
+      // live, or hosting someone), work out which stream it is from the site's player itself.
       const f = nativeFrame();
-      if (cur && cur !== key) list.push(cur);
-      else if (!cur && f && f.src && f.src !== 'about:blank') {
-        // Nothing in the hash (the default stream): keep showing its URL as tile 1.
-        cache.set(CURRENT, f.src);
+      const src = f && f.src && f.src !== 'about:blank' ? f.src : null;
+      const cur = currentHashKey() || (src && keyFromPlayerUrl(src));
+      if (cur === key) { toast('Already playing'); return 'That stream is already playing'; }
+      if (cur) list.push(cur);
+      else if (src) {
+        // A player we can't name: keep showing its address as tile 1.
+        cache.set(CURRENT, src);
         list.push(CURRENT);
       }
       audioKey = list[0] || key;
@@ -1033,7 +1369,7 @@
     list.push(key);
     persist();
     render();
-    if (list.length >= 2) toast(`Added ${describe(key).name}`);
+    if (list.length >= 2) toast(`Added ${shortName(key)}`);
     return '';
   }
 
@@ -1086,10 +1422,10 @@
       const k = list[Number(ev.key) - 1];
       if (!k) return;
       ev.preventDefault();
-      if (k !== audioKey) { setAudio(k); toast(`Listening to ${describe(k).name}`); }
+      if (k !== audioKey) { setAudio(k); toast(`Listening to ${shortName(k)}`); }
     } else if (ev.key === 'f' || ev.key === 'F') {
       ev.preventDefault();
-      toggleFocus(audioKey);
+      if (layoutMode === 'pip') setMain(audioKey); else toggleFocus(audioKey);
     }
   });
 
@@ -1168,7 +1504,7 @@
     if (!embedEl()) return;
     if ((pageControls && !pageControls.wrap.isConnected) || (gridActive() && gridHost && !gridHost.isConnected)) render();
   }).observe(document.body, { childList: true, subtree: true });
-  window.addEventListener('resize', () => { if (grid) layout(); });
+  window.addEventListener('resize', scheduleLayout);
 
   // Small console API, handy for testing.
   window.dggMulti = {
@@ -1181,37 +1517,51 @@
     get list() { return [...list]; },
     get feed() { return feed; },
     get root() { return gridHost ? gridHost.shadowRoot : null; },
-    player: (key) => { const t = tiles.get(key); return t ? { kind: t.player.kind, ready: t.player.ready, status: t.statusKind, ...t.player.reported } : null; },
+    player: (key) => { const t = tiles.get(key); return t ? { kind: t.player.kind, ready: t.player.ready, inFrame: !!t.player.inFrame, cap: t.player.cap, status: t.statusKind, ...t.player.reported } : null; },
   };
 
   connectFeed();
   render();
 
   // ======================================================================
-  // YouTube embeds: kickstiny-style controls
+  // Inside the players (YouTube, Twitch, Kick embeds on destiny.gg)
   // ======================================================================
-  // Runs inside youtube.com/embed/* frames that sit on destiny.gg (the site's own player and our
-  // grid tiles). Like kickstiny does for Kick, it hides YouTube's own controls and draws a DGG
-  // controls bar driven by YouTube's player object. YouTube enforces Trusted Types, so everything
-  // here is built with createElement — no innerHTML.
-  function youtubeControls() {
-    const onDgg = () => {
-      try {
-        const a = location.ancestorOrigins;
-        if (a && a.length) return [...a].some((o) => /^https:\/\/(www\.)?destiny\.gg$/.test(o));
-      } catch { /* fall through */ }
-      return /^https:\/\/(www\.)?destiny\.gg\//.test(document.referrer);
-    };
-    if (window.top === window || !onDgg()) return;
+  // The same script also runs inside player frames that sit on destiny.gg:
+  //  - YouTube and Twitch get kickstiny-style controls in place of their own;
+  //  - all three answer the grid's mute / volume / quality-limit commands and report their state,
+  //    which is what makes Kick's sound switch instantly.
+  // YouTube enforces Trusted Types, so everything in-frame is built with createElement.
+  function embeddedOnDgg() {
+    if (window.top === window) return null;
+    try {
+      const a = location.ancestorOrigins;
+      if (a && a.length) return [...a].find((o) => /^https:\/\/(www\.)?destiny\.gg$/.test(o)) || null;
+    } catch { /* fall through */ }
+    const m = document.referrer.match(/^https:\/\/(www\.)?destiny\.gg/);
+    return m ? m[0] : null;
+  }
 
-    const store = {
-      get: (k, d) => { try { const v = localStorage.getItem('dggYt.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-      set: (k, v) => { try { localStorage.setItem('dggYt.' + k, JSON.stringify(v)); } catch { /* ignore */ } },
+  // Talk to the grid on destiny.gg: receive commands, report state.
+  function linkToGrid(dgg, onCmd) {
+    window.addEventListener('message', (ev) => {
+      if (ev.source !== window.parent || ev.origin !== dgg) return;
+      const d = ev.data;
+      if (d && d.dggm === 1 && d.cmd) onCmd(d.cmd);
+    });
+    let last = '';
+    return (state) => {
+      const s = JSON.stringify(state);
+      if (s === last) return;
+      last = s;
+      window.parent.postMessage({ dggm: 1, state }, dgg);
     };
+  }
 
-    // Lucide icons, built as DOM (Trusted Types forbid innerHTML here).
+  // Shared pieces for the in-player controls. Built on demand: in a player frame the script
+  // returns early, before any top-level constants further down would be initialised.
+  function ksKit() {
     const SVGNS = 'http://www.w3.org/2000/svg';
-    const YT_ICONS = {
+    const KS_ICONS = {
       play: [['polygon', { points: '6 3 20 12 6 21 6 3' }]],
       pause: [['rect', { x: '14', y: '4', width: '4', height: '16', rx: '1' }], ['rect', { x: '6', y: '4', width: '4', height: '16', rx: '1' }]],
       vol: [['path', { d: 'M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z' }], ['path', { d: 'M16 9a5 5 0 0 1 0 6' }], ['path', { d: 'M19.364 18.364a9 9 0 0 0 0-12.728' }]],
@@ -1221,383 +1571,505 @@
       maximize: [['path', { d: 'M8 3H5a2 2 0 0 0-2 2v3' }], ['path', { d: 'M21 8V5a2 2 0 0 0-2-2h-3' }], ['path', { d: 'M3 16v3a2 2 0 0 0 2 2h3' }], ['path', { d: 'M16 21h3a2 2 0 0 0 2-2v-3' }]],
       minimize: [['path', { d: 'M8 3v3a2 2 0 0 1-2 2H3' }], ['path', { d: 'M21 8h-3a2 2 0 0 1-2-2V3' }], ['path', { d: 'M3 16h3a2 2 0 0 1 2 2v3' }], ['path', { d: 'M16 21v-3a2 2 0 0 1 2-2h3' }]],
       youtube: [['path', { d: 'M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17' }], ['path', { d: 'm10 15 5-3-5-3z' }]],
+      twitch: [['path', { d: 'M21 2H3v16h5v4l4-4h5l4-4V2zm-10 9V7m5 4V7' }]],
       right: [['path', { d: 'm9 18 6-6-6-6' }]],
       left: [['path', { d: 'm15 18-6-6 6-6' }]],
     };
-    const svg = (name, size = 20) => {
+    const ksSvg = (name, size = 20) => {
       const s = document.createElementNS(SVGNS, 'svg');
       for (const [k, v] of Object.entries({ width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, String(v));
-      for (const [tag, attrs] of YT_ICONS[name]) {
+      for (const [tag, attrs] of KS_ICONS[name]) {
         const e = document.createElementNS(SVGNS, tag);
         for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
         s.appendChild(e);
       }
       return s;
     };
-    const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-    const fmt = (s) => {
+    const ksEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+    const ksFmt = (s) => {
       s = Math.max(0, Math.floor(s || 0));
       const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
       return (h ? `${h}:${String(m).padStart(2, '0')}` : String(m)) + ':' + String(sec).padStart(2, '0');
     };
-    const QUALITY = { hd2160: '2160p', hd1440: '1440p', hd1080: '1080p', hd720: '720p', large: '480p', medium: '360p', small: '240p', tiny: '144p', auto: 'Auto' };
 
-    const ytCss = `
-    html:not(.ks-native) #player-control-overlay, html:not(.ks-native) #player-controls,
-    html:not(.ks-native) #bottom-sheet-wrapper, html:not(.ks-native) .ytp-unmute,
-    html:not(.ks-native) .ytp-player-content { display: none !important; }
-    html.ks-native .ks { display: none !important; }
-    .ks { position: fixed; inset: 0; z-index: 2147483000; color: #edeef0; font: 500 14.08px/20px Inter, system-ui, sans-serif;
-      -webkit-font-smoothing: antialiased; user-select: none; }
-    .ks *, .ks *::before, .ks *::after { box-sizing: border-box; }
-    .ks__surface { position: absolute; inset: 0; }
-    .ks--idle .ks__surface { cursor: none; }
-    /* kickstiny .controls-bar */
-    .ks__bar { position: absolute; inset-inline: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 2px;
-      background-color: #18191b; border: 1px solid #363a3f; border-radius: 8px; padding: 4px;
-      opacity: 1; transition: opacity 200ms cubic-bezier(0.165, 0.84, 0.44, 1); }
-    .ks--idle .ks__bar { opacity: 0; pointer-events: none; }
-    .ks__row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .ks__left, .ks__right { display: flex; align-items: center; gap: 8px; }
-    .ks__center { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; max-width: 45%; }
-    /* kickstiny .channel-info */
-    .ks-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .ks-info__name { display: flex; align-items: center; gap: 4px; min-width: 0; font: 700 14.08px/20px "JetBrains Mono", ui-monospace, monospace; }
-    .ks-info__name span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 20ch; }
-    .ks-info__dot { flex: none; width: 8px; height: 8px; border-radius: 999px; background: #8c333a; animation: ks-pulse 5s ease-in-out infinite; }
-    .ks-info__meta { font: 400 14.08px/20px "JetBrains Mono", ui-monospace, monospace; color: #777b84; white-space: nowrap; }
-    @keyframes ks-pulse { 0%, 100% { background-color: #8c333a; } 50% { background-color: #e5484d; } }
-    /* libstiny .button--tertiary.button--icon-only, toolbar hover steps */
-    .ks-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
-      height: 40px; aspect-ratio: 1 / 1; padding: 0; border: 0; border-radius: 10px; background: none; color: #edeef0;
-      cursor: pointer; transition: all 150ms ease; font: inherit; }
-    .ks-btn:hover { background-color: #2e3135; }
-    .ks-btn:active { background-color: #272a2d; }
-    .ks-btn:focus-visible { outline: 2px solid #edeef0; outline-offset: -2px; }
-    .ks-btn[aria-expanded="true"] { background-color: #272a2d; }
-    /* kickstiny .tooltip, above the bar */
-    .ks-btn[data-tip]::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
-      background: #edeef0; color: #111113; font: 600 12px/18px Inter, system-ui, sans-serif; padding: 4px 8px;
-      border-radius: 6px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 150ms ease; }
-    .ks-btn[data-tip]:hover::after { opacity: 1; }
-    .ks__right .ks-btn[data-tip]::after { left: auto; right: 0; transform: none; }
-    .ks-menu-open .ks-btn[data-tip]::after { display: none; }
-    /* kickstiny volume + .slider */
-    .ks-vol { display: flex; align-items: center; gap: 4px; }
-    .ks-vol .ks-slider { opacity: 0; transition: opacity 150ms ease; }
-    .ks-vol:hover .ks-slider, .ks-vol:focus-within .ks-slider { opacity: 1; }
-    .ks-slider { -webkit-appearance: none; appearance: none; width: 100px; height: 20px; margin: 0; padding: 0; background: transparent; cursor: pointer; --v: 0%; }
-    .ks-slider::-webkit-slider-runnable-track { height: 3px; border-radius: 999px; background: linear-gradient(#edeef0, #edeef0) 0 / var(--v) 100% no-repeat, #777b84; }
-    .ks-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: calc((3px - 16px) / 2); border-radius: 10px; background: #edeef0; }
-    .ks-slider::-moz-range-track { height: 3px; border-radius: 999px; background: #777b84; }
-    .ks-slider::-moz-range-progress { height: 3px; border-radius: 999px; background: #edeef0; }
-    .ks-slider::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 10px; background: #edeef0; }
-    .ks-slider:focus-visible { outline: 2px solid #edeef0; outline-offset: 2px; border-radius: 4px; }
-    /* seek row (videos only) */
-    .ks__seek { display: flex; align-items: center; gap: 12px; padding: 2px 12px 0; }
-    .ks__seek[hidden] { display: none; }
-    .ks__seek .ks-slider { flex: 1; width: auto; }
-    .ks__time { font: 400 12px/16px "JetBrains Mono", ui-monospace, monospace; color: #afb3ba; white-space: nowrap; min-width: 3ch; }
-    /* kickstiny .settings-dropdown (libstiny .dropdown) */
-    .ks-menu { position: absolute; right: 0; bottom: calc(100% + 8px); min-width: 220px; max-height: calc(100vh - 96px); overflow-y: auto;
-      display: flex; flex-direction: column; gap: 4px; padding: 8px; background: #18191b; border: 1px solid #363a3f;
-      border-radius: 12px; animation: ks-open 200ms cubic-bezier(0.165, 0.84, 0.44, 1); scrollbar-width: thin; scrollbar-color: #363a3f transparent; }
-    .ks-menu[hidden] { display: none; }
-    @keyframes ks-open { from { opacity: 0; transform: scale(.95) translateY(4px); } to { opacity: 1; transform: none; } }
-    .ks-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 40px; width: 100%; padding: 0 12px;
-      border: 0; border-radius: 10px; background: transparent; color: #afb3ba; font: 500 14.08px/20px Inter, system-ui, sans-serif;
-      cursor: pointer; white-space: nowrap; text-align: left; transition: all 150ms ease; }
-    .ks-item:hover, .ks-item:focus-visible { background: #212225; color: #edeef0; outline: none; }
-    .ks-item--active, .ks-item--active:hover { color: #70b8ff; background: #0d2847; }
-    .ks-item--active:hover { background: #003362; }
-    .ks-item__value { display: flex; align-items: center; gap: 4px; color: #afb3ba; }
-    .ks-menu__header { display: flex; align-items: center; gap: 4px; padding: 8px; border: 0; border-radius: 8px; background: none;
-      color: #edeef0; font: 600 12px/18px Inter, system-ui, sans-serif; cursor: pointer; text-align: left; }
-    .ks-menu__header:hover { background: #272a2d; }
-    .ks-menu__sep { flex: none; height: 1px; background: #363a3f; margin: 4px 0; }
-    .ks-switch { position: relative; flex: none; width: 32px; height: 20px; border-radius: 999px; background: #212225; box-shadow: inset 0 0 0 1px #43484e; }
-    .ks-switch::before { content: ""; position: absolute; left: 4px; bottom: 4px; width: 12px; height: 12px; border-radius: 50%; background: #edeef0; transition: transform 200ms cubic-bezier(0.165, 0.84, 0.44, 1); }
-    [aria-checked="true"] > .ks-switch { background: #0090ff; box-shadow: none; }
-    [aria-checked="true"] > .ks-switch::before { transform: translateX(12px); }
-    /* same breakpoints as kickstiny */
-    @media (max-width: 840px) { .ks-info__meta { display: none; } }
-    @media (max-width: 560px) { .ks__center { display: none; } .ks__time--dur { display: none; } }
-    @media (max-width: 410px) { .ks-vol .ks-slider { display: none !important; } .ks__bar { inset-inline: 8px; bottom: 8px; } }
-    @media (max-height: 200px) { .ks__seek { display: none; } }
+    // kickstiny's controls bar, in px (YouTube's page sets a 10px root font size).
+    const KS_CSS = `
+      html.ks-native .ks { display: none !important; }
+      .ks { position: fixed; inset: 0; z-index: 2147483000; color: #edeef0; font: 500 14.08px/20px Inter, system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased; user-select: none; }
+      .ks *, .ks *::before, .ks *::after { box-sizing: border-box; }
+      .ks__surface { position: absolute; inset: 0; }
+      .ks--idle .ks__surface { cursor: none; }
+      .ks__bar { position: absolute; inset-inline: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 2px;
+        background-color: #18191b; border: 1px solid #363a3f; border-radius: 8px; padding: 4px;
+        opacity: 1; transition: opacity 200ms cubic-bezier(0.165, 0.84, 0.44, 1); }
+      .ks--idle .ks__bar { opacity: 0; pointer-events: none; }
+      .ks__row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .ks__left, .ks__right { display: flex; align-items: center; gap: 8px; }
+      .ks__center { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; max-width: 45%; }
+      .ks-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .ks-info__name { display: flex; align-items: center; gap: 4px; min-width: 0; font: 700 14.08px/20px "JetBrains Mono", ui-monospace, monospace; }
+      .ks-info__name span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 20ch; }
+      .ks-info__dot { flex: none; width: 8px; height: 8px; border-radius: 999px; background: #8c333a; animation: ks-pulse 5s ease-in-out infinite; }
+      .ks-info__meta { font: 400 14.08px/20px "JetBrains Mono", ui-monospace, monospace; color: #777b84; white-space: nowrap; }
+      @keyframes ks-pulse { 0%, 100% { background-color: #8c333a; } 50% { background-color: #e5484d; } }
+      .ks-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+        height: 40px; aspect-ratio: 1 / 1; padding: 0; border: 0; border-radius: 10px; background: none; color: #edeef0;
+        cursor: pointer; transition: all 150ms ease; font: inherit; }
+      .ks-btn:hover { background-color: #2e3135; }
+      .ks-btn:active { background-color: #272a2d; }
+      .ks-btn:focus-visible { outline: 2px solid #edeef0; outline-offset: -2px; }
+      .ks-btn[aria-expanded="true"] { background-color: #272a2d; }
+      .ks-btn[data-tip]::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+        background: #edeef0; color: #111113; font: 600 12px/18px Inter, system-ui, sans-serif; padding: 4px 8px;
+        border-radius: 6px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 150ms ease; }
+      .ks-btn[data-tip]:hover::after { opacity: 1; }
+      .ks__right .ks-btn[data-tip]::after { left: auto; right: 0; transform: none; }
+      .ks__left .ks-btn[data-tip]::after { left: 0; transform: none; }
+      .ks-menu-open .ks-btn[data-tip]::after { display: none; }
+      .ks-vol { display: flex; align-items: center; gap: 4px; }
+      .ks-vol .ks-slider { opacity: 0; transition: opacity 150ms ease; }
+      .ks-vol:hover .ks-slider, .ks-vol:focus-within .ks-slider { opacity: 1; }
+      .ks-slider { -webkit-appearance: none; appearance: none; width: 100px; height: 20px; margin: 0; padding: 0; background: transparent; cursor: pointer; --v: 0%; }
+      .ks-slider::-webkit-slider-runnable-track { height: 3px; border-radius: 999px; background: linear-gradient(#edeef0, #edeef0) 0 / var(--v) 100% no-repeat, #777b84; }
+      .ks-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: calc((3px - 16px) / 2); border-radius: 10px; background: #edeef0; }
+      .ks-slider::-moz-range-track { height: 3px; border-radius: 999px; background: #777b84; }
+      .ks-slider::-moz-range-progress { height: 3px; border-radius: 999px; background: #edeef0; }
+      .ks-slider::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 10px; background: #edeef0; }
+      .ks-slider:focus-visible { outline: 2px solid #edeef0; outline-offset: 2px; border-radius: 4px; }
+      .ks__seek { display: flex; align-items: center; gap: 12px; padding: 2px 12px 0; }
+      .ks__seek[hidden] { display: none; }
+      .ks__seek .ks-slider { flex: 1; width: auto; }
+      .ks__time { font: 400 12px/16px "JetBrains Mono", ui-monospace, monospace; color: #afb3ba; white-space: nowrap; min-width: 3ch; }
+      .ks-menu { position: absolute; right: 0; bottom: calc(100% + 8px); min-width: 220px; max-height: calc(100vh - 96px); overflow-y: auto;
+        display: flex; flex-direction: column; gap: 4px; padding: 8px; background: #18191b; border: 1px solid #363a3f;
+        border-radius: 12px; animation: ks-open 200ms cubic-bezier(0.165, 0.84, 0.44, 1); scrollbar-width: thin; scrollbar-color: #363a3f transparent; }
+      .ks-menu[hidden] { display: none; }
+      @keyframes ks-open { from { opacity: 0; transform: scale(.95) translateY(4px); } to { opacity: 1; transform: none; } }
+      .ks-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 40px; width: 100%; padding: 0 12px;
+        border: 0; border-radius: 10px; background: transparent; color: #afb3ba; font: 500 14.08px/20px Inter, system-ui, sans-serif;
+        cursor: pointer; white-space: nowrap; text-align: left; transition: all 150ms ease; }
+      .ks-item:hover, .ks-item:focus-visible { background: #212225; color: #edeef0; outline: none; }
+      .ks-item--active, .ks-item--active:hover { color: #70b8ff; background: #0d2847; }
+      .ks-item--active:hover { background: #003362; }
+      .ks-item__value { display: flex; align-items: center; gap: 4px; color: #afb3ba; }
+      .ks-menu__header { display: flex; align-items: center; gap: 4px; padding: 8px; border: 0; border-radius: 8px; background: none;
+        color: #edeef0; font: 600 12px/18px Inter, system-ui, sans-serif; cursor: pointer; text-align: left; }
+      .ks-menu__header:hover { background: #272a2d; }
+      .ks-menu__sep { flex: none; height: 1px; background: #363a3f; margin: 4px 0; }
+      .ks-switch { position: relative; flex: none; width: 32px; height: 20px; border-radius: 999px; background: #212225; box-shadow: inset 0 0 0 1px #43484e; }
+      .ks-switch::before { content: ""; position: absolute; left: 4px; bottom: 4px; width: 12px; height: 12px; border-radius: 50%; background: #edeef0; transition: transform 200ms cubic-bezier(0.165, 0.84, 0.44, 1); }
+      [aria-checked="true"] > .ks-switch { background: #0090ff; box-shadow: none; }
+      [aria-checked="true"] > .ks-switch::before { transform: translateX(12px); }
+      @media (max-width: 840px) { .ks-info__meta { display: none; } }
+      @media (max-width: 560px) { .ks__center { display: none; } .ks__time--dur { display: none; } }
+      @media (max-width: 410px) { .ks-vol .ks-slider { display: none !important; } .ks__bar { inset-inline: 8px; bottom: 8px; } }
+      @media (max-width: 300px) { .ks__bar { padding: 2px; } .ks__left, .ks__right { gap: 2px; } .ks-btn { height: 32px; border-radius: 8px; } .ks-btn svg { width: 18px; height: 18px; } .ks-btn--site { display: none; } }
+      @media (max-height: 160px) { .ks__seek { display: none; } }
+      /* Tiny players (small grid tiles on a zoomed-in page): keep play, mute and then settings. */
+      @media (max-width: 200px) { .ks-info, .ks__time { display: none !important; } .ks__right > :not(:first-child) { display: none; } .ks__bar { inset-inline: 4px; bottom: 4px; } }
+      @media (max-width: 140px) { .ks__right { display: none; } }
     `;
+    return { ksSvg, ksEl, ksFmt, KS_CSS };
+  }
 
+
+  // Draws kickstiny's controls bar over a player, driven by a small per-player adapter.
+  function mountControlsBar(a) {
+    const { ksSvg, ksEl, ksFmt, KS_CSS } = ksKit();
+    const store = {
+      get: (k, d) => { try { const v = localStorage.getItem(`${a.storeKey}.${k}`); return v == null ? d : JSON.parse(v); } catch { return d; } },
+      set: (k, v) => { try { localStorage.setItem(`${a.storeKey}.${k}`, JSON.stringify(v)); } catch { /* ignore */ } },
+    };
+    const st = document.createElement('style');
+    st.textContent = KS_CSS + a.css;
+    document.head.appendChild(st);
+    const fonts = document.createElement('link');
+    fonts.rel = 'stylesheet';
+    fonts.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=JetBrains+Mono:wght@400;700&display=swap';
+    document.head.appendChild(fonts);
+
+    let clickToPause = store.get('clickToPause', true);
+    let quality = store.get('quality', 'auto');
+    let seeking = false;
+    let hovering = false;
+    let idleTimer = null;
+
+    const root = ksEl('div', 'ks');
+    const surface = ksEl('div', 'ks__surface');
+    const bar = ksEl('div', 'ks__bar');
+    const seekRow = ksEl('div', 'ks__seek');
+    const tCur = ksEl('span', 'ks__time', '0:00');
+    const seek = ksEl('input', 'ks-slider');
+    Object.assign(seek, { type: 'range', min: '0', max: '1000', step: '1', value: '0' });
+    seek.setAttribute('aria-label', 'Seek');
+    const tDur = ksEl('span', 'ks__time ks__time--dur', '0:00');
+    seekRow.append(tCur, seek, tDur);
+    const row = ksEl('div', 'ks__row');
+    const left = ksEl('div', 'ks__left');
+    const center = ksEl('div', 'ks__center');
+    const right = ksEl('div', 'ks__right');
+    const btn = (name, tip, onClick) => {
+      const b = ksEl('button', 'ks-btn');
+      b.type = 'button';
+      b.appendChild(ksSvg(name));
+      b.dataset.tip = tip;
+      b.setAttribute('aria-label', tip);
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); onClick(ev); });
+      return b;
+    };
+    const setBtn = (b, name, tip) => { b.replaceChildren(ksSvg(name)); b.dataset.tip = tip; b.setAttribute('aria-label', tip); };
+
+    const playBtn = btn('pause', 'Pause (Space)', () => togglePlay());
+    const vol = ksEl('div', 'ks-vol');
+    const muteBtn = btn('vol', 'Mute (M)', () => toggleMute());
+    const volSlider = ksEl('input', 'ks-slider');
+    Object.assign(volSlider, { type: 'range', min: '0', max: '100', step: '1' });
+    volSlider.setAttribute('aria-label', 'Volume');
+    vol.append(muteBtn, volSlider);
+    left.append(playBtn, vol);
+    const info = ksEl('span', 'ks-info');
+    const name = ksEl('span', 'ks-info__name');
+    const dot = ksEl('span', 'ks-info__dot');
+    const nameText = ksEl('span', '', '');
+    name.append(dot, nameText);
+    const meta = ksEl('span', 'ks-info__meta', '');
+    info.append(name, meta);
+    center.append(info);
+    const settingsWrap = ksEl('div', '');
+    settingsWrap.style.position = 'relative';
+    const settingsBtn = btn('settings', 'Settings', () => toggleMenu());
+    settingsBtn.setAttribute('aria-haspopup', 'menu');
+    settingsBtn.setAttribute('aria-expanded', 'false');
+    const menu = ksEl('div', 'ks-menu');
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+    settingsWrap.append(menu, settingsBtn);
+    const fsBtn = btn('maximize', 'Fullscreen (F)', () => toggleFullscreen());
+    const siteBtn = btn(a.siteIcon, a.siteLabel, () => { a.openSite(); a.pause(); });
+    siteBtn.classList.add('ks-btn--site');
+    right.append(settingsWrap, fsBtn, siteBtn);
+    row.append(left, center, right);
+    bar.append(seekRow, row);
+    root.append(surface, bar);
+    document.body.appendChild(root);
+
+    const paint = (slider, pct) => slider.style.setProperty('--v', `${pct}%`);
+    function togglePlay() { a.isPlaying() ? a.pause() : a.play(); show(); setTimeout(sync, 50); }
+    function toggleMute() {
+      if (a.isMuted()) { a.unmute(); if (!a.getVolume()) a.setVolume(50); } else a.mute();
+      show(); setTimeout(sync, 50);
+    }
+    function toggleFullscreen() {
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else document.documentElement.requestFullscreen().catch(() => {});
+      show();
+    }
+    volSlider.addEventListener('input', () => {
+      const v = Number(volSlider.value);
+      a.setVolume(v);
+      if (v > 0 && a.isMuted()) a.unmute();
+      if (v === 0) a.mute();
+      paint(volSlider, v);
+      show();
+    });
+    volSlider.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      const v = Math.max(0, Math.min(100, (a.isMuted() ? 0 : a.getVolume()) + (ev.deltaY < 0 ? 5 : -5)));
+      a.setVolume(v); if (v > 0) a.unmute(); else a.mute();
+      sync();
+    }, { passive: false });
+    seek.addEventListener('input', () => { seeking = true; tCur.textContent = ksFmt((Number(seek.value) / 1000) * a.duration()); paint(seek, Number(seek.value) / 10); });
+    seek.addEventListener('change', () => { a.seek((Number(seek.value) / 1000) * a.duration()); seeking = false; show(); });
+
+    // settings menu (kickstiny MainMenu / QualityMenu)
+    let page = 'main';
+    function item(label, value, onClick, opts = {}) {
+      const b = ksEl('button', 'ks-item' + (opts.active ? ' ks-item--active' : ''));
+      b.type = 'button';
+      b.setAttribute('role', opts.role || 'menuitem');
+      b.append(ksEl('span', '', label));
+      if (opts.switchOn != null) {
+        b.setAttribute('aria-checked', String(opts.switchOn));
+        b.append(ksEl('span', 'ks-switch'));
+      } else if (value != null) {
+        const v = ksEl('span', 'ks-item__value', value);
+        if (opts.nav) v.appendChild(ksSvg('right', 16));
+        b.append(v);
+      }
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); onClick(); });
+      return b;
+    }
+    function header(label) {
+      const h = ksEl('button', 'ks-menu__header');
+      h.type = 'button';
+      h.append(ksSvg('left', 16), ksEl('span', '', label));
+      h.addEventListener('click', (ev) => { ev.stopPropagation(); page = 'main'; drawMenu(); });
+      return h;
+    }
+    const qualityLabel = () => {
+      if (quality === 'auto') { const now = a.currentQualityLabel(); return `Auto${now ? ` (${now})` : ''}`; }
+      return (a.qualities().find((q) => q.value === quality) || {}).label || quality;
+    };
+    function drawMenu() {
+      const kids = [];
+      if (page === 'main') {
+        if (a.qualities().length) kids.push(item('Quality', qualityLabel(), () => { page = 'quality'; drawMenu(); }, { nav: true }));
+        if (!a.isLive() && a.rates().length) kids.push(item('Speed', `${a.rate()}x`, () => { page = 'speed'; drawMenu(); }, { nav: true }));
+        const cc = a.captions();
+        if (cc) kids.push(item('Captions', null, () => { cc.toggle(); setTimeout(drawMenu, 100); }, { role: 'menuitemcheckbox', switchOn: cc.on }));
+        kids.push(item('Pause on Click', null, () => { clickToPause = !clickToPause; store.set('clickToPause', clickToPause); drawMenu(); }, { role: 'menuitemcheckbox', switchOn: clickToPause }));
+      } else if (page === 'quality') {
+        kids.push(header('Quality'), ksEl('div', 'ks-menu__sep'));
+        for (const q of [...a.qualities(), { value: 'auto', label: 'Auto' }]) {
+          kids.push(item(q.label, null, () => { quality = q.value; store.set('quality', q.value); a.setQuality(q.value); page = 'main'; drawMenu(); }, { role: 'menuitemradio', active: quality === q.value }));
+        }
+      } else if (page === 'speed') {
+        kids.push(header('Speed'), ksEl('div', 'ks-menu__sep'));
+        for (const r of a.rates()) kids.push(item(r === 1 ? 'Normal' : `${r}x`, null, () => { a.setRate(r); page = 'main'; drawMenu(); }, { role: 'menuitemradio', active: a.rate() === r }));
+      }
+      menu.replaceChildren(...kids);
+    }
+    function toggleMenu(force) {
+      const open = force != null ? force : menu.hidden;
+      page = 'main';
+      if (open) drawMenu();
+      menu.hidden = !open;
+      settingsBtn.setAttribute('aria-expanded', String(open));
+      root.classList.toggle('ks-menu-open', open);
+      show();
+    }
+
+    // visibility (kickstiny useControlsVisibility: hide after 3s without movement)
+    function setIdle(idle) {
+      root.classList.toggle('ks--idle', idle);
+      document.documentElement.classList.toggle('ks-shown', !idle);
+      const b = bar.getBoundingClientRect();
+      document.documentElement.style.setProperty('--ks-lift', `${Math.round(innerHeight - b.top + 8)}px`);
+    }
+    function show() {
+      setIdle(false);
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => { if (!hovering && menu.hidden && a.isPlaying()) setIdle(true); }, 3000);
+    }
+    root.addEventListener('mousemove', show);
+    root.addEventListener('touchstart', show, { passive: true });
+    bar.addEventListener('mouseenter', () => { hovering = true; show(); });
+    bar.addEventListener('mouseleave', () => { hovering = false; show(); });
+    document.addEventListener('mouseleave', () => { if (a.isPlaying() && menu.hidden) { clearTimeout(idleTimer); setIdle(true); } });
+    surface.addEventListener('click', () => {
+      if (!menu.hidden) { toggleMenu(false); return; }
+      if (clickToPause) togglePlay(); else show();
+    });
+    surface.addEventListener('dblclick', () => toggleFullscreen());
+    document.addEventListener('click', (ev) => { if (!menu.hidden && !menu.contains(ev.target) && ev.target !== settingsBtn) toggleMenu(false); });
+    // Keyboard (kickstiny: Space, M, F). Captured first so the player's own handlers don't also fire.
+    window.addEventListener('keydown', (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || document.documentElement.classList.contains('ks-native')) return;
+      const t = ev.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) && t.type !== 'range') return;
+      const k = ev.key.toLowerCase();
+      const handled = { ' ': togglePlay, k: togglePlay, m: toggleMute, f: toggleFullscreen,
+        escape: () => (!menu.hidden ? toggleMenu(false) : null),
+        arrowleft: () => { if (!a.isLive()) a.seek(Math.max(0, a.current() - 5)); show(); },
+        arrowright: () => { if (!a.isLive()) a.seek(a.current() + 5); show(); },
+      }[k];
+      if (!handled) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      handled();
+    }, true);
+
+    let lastTitle = '';
+    function sync() {
+      const p = a.isPlaying();
+      if (playBtn.dataset.state !== String(p)) { playBtn.dataset.state = String(p); setBtn(playBtn, p ? 'pause' : 'play', p ? 'Pause (Space)' : 'Play (Space)'); }
+      const muted = a.isMuted();
+      const v = muted ? 0 : a.getVolume();
+      const icon = muted || v === 0 ? 'volX' : v < 50 ? 'vol1' : 'vol';
+      if (muteBtn.dataset.icon !== icon) { muteBtn.dataset.icon = icon; setBtn(muteBtn, icon, muted ? 'Unmute (M)' : 'Mute (M)'); }
+      if (document.activeElement !== volSlider) { volSlider.value = String(v); paint(volSlider, v); }
+      const fs = !!document.fullscreenElement;
+      if (fsBtn.dataset.fs !== String(fs)) { fsBtn.dataset.fs = String(fs); setBtn(fsBtn, fs ? 'minimize' : 'maximize', fs ? 'Exit fullscreen (F)' : 'Fullscreen (F)'); }
+      const live = a.isLive();
+      const author = a.author();
+      const title = `${author}|${a.title()}|${live}`;
+      if (title !== lastTitle) {
+        lastTitle = title;
+        nameText.textContent = author;
+        info.title = a.title() || author;
+        dot.style.display = live ? '' : 'none';
+      }
+      seekRow.hidden = live || !a.duration();
+      meta.textContent = live ? 'LIVE' : ''; // videos show their time on the seek row instead
+      if (!live && !seeking) {
+        const cur = a.current() || 0;
+        const dur = a.duration() || 0;
+        tCur.textContent = ksFmt(cur);
+        tDur.textContent = ksFmt(dur);
+        const pct = dur ? (cur / dur) * 100 : 0;
+        seek.value = String(Math.round(pct * 10));
+        paint(seek, pct);
+      }
+      // Ads, gates and error screens need the player's own UI (skip buttons, prompts).
+      document.documentElement.classList.toggle('ks-native', a.native());
+      if (!p && root.classList.contains('ks--idle')) setIdle(false);
+    }
+    for (const ev of ['play', 'pause', 'volumechange', 'durationchange', 'loadedmetadata', 'seeked']) a.video.addEventListener(ev, sync);
+    document.addEventListener('fullscreenchange', sync);
+    setInterval(sync, 500);
+    if (quality !== 'auto') setTimeout(() => { try { a.setQuality(quality); } catch { /* ignore */ } }, 1500);
+    sync();
+    show();
+    window.dggKs = { root, sync, userQuality: () => quality }; // for tests
+    return { userQuality: () => quality };
+  }
+
+  // ----- YouTube -----
+  function youtubeControls() {
+    const dgg = embeddedOnDgg();
+    if (!dgg) return;
+    const QUALITY = { hd2160: '2160p', hd1440: '1440p', hd1080: '1080p', hd720: '720p', large: '480p', medium: '360p', small: '240p', tiny: '144p' };
     const start = () => {
       const mp = document.getElementById('movie_player');
       const video = mp && mp.querySelector('video');
       if (!mp || !video || typeof mp.getVideoData !== 'function' || !document.body) { setTimeout(start, 250); return; }
-      build(mp, video);
+      const data = () => mp.getVideoData() || {};
+      const isLive = () => { const d = data(); return !!(d.isLive || d.isWindowedLive) || video.duration === Infinity; };
+      const bar = mountControlsBar({
+        storeKey: 'dggYt', video, siteIcon: 'youtube', siteLabel: 'Watch on YouTube',
+        css: `
+          html:not(.ks-native) #player-control-overlay, html:not(.ks-native) #player-controls,
+          html:not(.ks-native) #bottom-sheet-wrapper, html:not(.ks-native) .ytp-unmute,
+          html:not(.ks-native) .ytp-player-content { display: none !important; }
+          .ytp-caption-window-container { transition: transform 200ms cubic-bezier(0.165, 0.84, 0.44, 1); }
+          html.ks-shown:not(.ks-native) .ytp-caption-window-container { transform: translateY(calc(-1 * var(--ks-lift, 0px))); }`,
+        isPlaying: () => mp.getPlayerState() === 1 || (!video.paused && !video.ended),
+        play: () => mp.playVideo(), pause: () => mp.pauseVideo(),
+        isMuted: () => mp.isMuted(), mute: () => mp.mute(), unmute: () => mp.unMute(),
+        getVolume: () => mp.getVolume(), setVolume: (v) => mp.setVolume(v),
+        isLive, author: () => data().author || 'YouTube', title: () => data().title || '',
+        current: () => mp.getCurrentTime(), duration: () => mp.getDuration(), seek: (t) => mp.seekTo(t, true),
+        qualities: () => (mp.getAvailableQualityLevels() || []).filter((q) => QUALITY[q]).map((q) => ({ value: q, label: QUALITY[q] })),
+        currentQualityLabel: () => QUALITY[mp.getPlaybackQuality && mp.getPlaybackQuality()] || '',
+        setQuality: (q) => mp.setPlaybackQualityRange(q, q),
+        rates: () => mp.getAvailablePlaybackRates() || [], rate: () => mp.getPlaybackRate(), setRate: (r) => mp.setPlaybackRate(r),
+        captions: () => {
+          let tracks = [];
+          try { tracks = mp.getOption('captions', 'tracklist') || []; } catch { /* none */ }
+          return tracks.length && typeof mp.toggleSubtitles === 'function' ? { on: !!(mp.isSubtitlesOn && mp.isSubtitlesOn()), toggle: () => mp.toggleSubtitles() } : null;
+        },
+        openSite: () => {
+          const id = data().video_id;
+          const t = Math.floor(mp.getCurrentTime() || 0);
+          if (id) window.open(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}${t > 5 && !isLive() ? `&t=${t}s` : ''}`, '_blank', 'noopener');
+        },
+        native: () => mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting') || !!data().errorCode,
+      });
+      // Grid: a small tile asks for at most 480p (only while the viewer's own choice is Auto).
+      let cap = 'none';
+      const report = linkToGrid(dgg, (cmd) => {
+        if (!cmd.cap || bar.userQuality() !== 'auto') return;
+        cap = cmd.cap;
+        mp.setPlaybackQualityRange(cap === 'low' ? 'large' : 'auto', cap === 'low' ? 'large' : 'auto');
+      });
+      setInterval(() => report({ platform: 'youtube', quality: QUALITY[mp.getPlaybackQuality()] || mp.getPlaybackQuality(), capped: cap === 'low' }), 1000);
     };
     start();
+  }
 
-    function build(mp, video) {
-      const st = document.createElement('style');
-      st.textContent = ytCss;
-      document.head.appendChild(st);
-      const fonts = document.createElement('link');
-      fonts.rel = 'stylesheet';
-      fonts.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&family=JetBrains+Mono:wght@400;700&display=swap';
-      document.head.appendChild(fonts);
-
-      let clickToPause = store.get('clickToPause', true);
-      let quality = store.get('quality', 'auto');
-      let seeking = false;
-      let hovering = false;
-      let idleTimer = null;
-
-      const root = el('div', 'ks');
-      root.setAttribute('data-ks', '');
-      const surface = el('div', 'ks__surface');
-      const bar = el('div', 'ks__bar');
-      const seekRow = el('div', 'ks__seek');
-      const tCur = el('span', 'ks__time', '0:00');
-      const seek = el('input', 'ks-slider');
-      Object.assign(seek, { type: 'range', min: '0', max: '1000', step: '1', value: '0' });
-      seek.setAttribute('aria-label', 'Seek');
-      const tDur = el('span', 'ks__time ks__time--dur', '0:00');
-      seekRow.append(tCur, seek, tDur);
-
-      const row = el('div', 'ks__row');
-      const left = el('div', 'ks__left');
-      const center = el('div', 'ks__center');
-      const right = el('div', 'ks__right');
-      const btn = (name, tip, onClick) => {
-        const b = el('button', 'ks-btn');
-        b.type = 'button';
-        b.appendChild(svg(name));
-        b.dataset.tip = tip;
-        b.setAttribute('aria-label', tip);
-        b.addEventListener('click', (ev) => { ev.stopPropagation(); onClick(ev); });
-        return b;
-      };
-      const setBtn = (b, name, tip) => { b.replaceChildren(svg(name)); b.dataset.tip = tip; b.setAttribute('aria-label', tip); };
-
-      const playBtn = btn('pause', 'Pause (Space)', () => togglePlay());
-      const vol = el('div', 'ks-vol');
-      const muteBtn = btn('vol', 'Mute (M)', () => toggleMute());
-      const volSlider = el('input', 'ks-slider');
-      Object.assign(volSlider, { type: 'range', min: '0', max: '100', step: '1' });
-      volSlider.setAttribute('aria-label', 'Volume');
-      vol.append(muteBtn, volSlider);
-      left.append(playBtn, vol);
-
-      const info = el('span', 'ks-info');
-      const name = el('span', 'ks-info__name');
-      const dot = el('span', 'ks-info__dot');
-      const nameText = el('span', '', '');
-      name.append(dot, nameText);
-      const meta = el('span', 'ks-info__meta', '');
-      info.append(name, meta);
-      center.append(info);
-
-      const settingsWrap = el('div', '');
-      settingsWrap.style.position = 'relative';
-      const settingsBtn = btn('settings', 'Settings', () => toggleMenu());
-      settingsBtn.setAttribute('aria-haspopup', 'menu');
-      settingsBtn.setAttribute('aria-expanded', 'false');
-      const menu = el('div', 'ks-menu');
-      menu.setAttribute('role', 'menu');
-      menu.hidden = true;
-      settingsWrap.append(menu, settingsBtn);
-      const fsBtn = btn('maximize', 'Fullscreen (F)', () => toggleFullscreen());
-      const ytBtn = btn('youtube', 'Watch on YouTube', () => {
-        const id = (mp.getVideoData() || {}).video_id;
-        if (!id) return;
-        const t = Math.floor(mp.getCurrentTime() || 0);
-        window.open(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}${t > 5 && !isLive() ? `&t=${t}s` : ''}`, '_blank', 'noopener');
-        mp.pauseVideo();
-      });
-      right.append(settingsWrap, fsBtn, ytBtn);
-      row.append(left, center, right);
-      bar.append(seekRow, row);
-      root.append(surface, bar);
-      document.body.appendChild(root);
-
-      // ----- player helpers -----
-      const isLive = () => { const d = mp.getVideoData() || {}; return !!(d.isLive || d.isWindowedLive) || !isFinite(video.duration); };
-      const playing = () => mp.getPlayerState() === 1 || (!video.paused && !video.ended);
-      function togglePlay() { playing() ? mp.pauseVideo() : mp.playVideo(); show(); sync(); }
-      function toggleMute() {
-        if (mp.isMuted()) { mp.unMute(); if (!mp.getVolume()) mp.setVolume(50); } else mp.mute();
-        show(); setTimeout(sync, 50);
-      }
-      function toggleFullscreen() {
-        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-        else document.documentElement.requestFullscreen().catch(() => {});
-        show();
-      }
-      volSlider.addEventListener('input', () => {
-        const v = Number(volSlider.value);
-        mp.setVolume(v);
-        if (v > 0 && mp.isMuted()) mp.unMute();
-        if (v === 0) mp.mute();
-        paint(volSlider, v);
-        show();
-      });
-      volSlider.addEventListener('wheel', (ev) => {
-        ev.preventDefault();
-        const v = Math.max(0, Math.min(100, (mp.isMuted() ? 0 : mp.getVolume()) + (ev.deltaY < 0 ? 5 : -5)));
-        mp.setVolume(v); if (v > 0) mp.unMute(); else mp.mute();
-        sync();
-      }, { passive: false });
-      seek.addEventListener('input', () => { seeking = true; tCur.textContent = fmt((Number(seek.value) / 1000) * mp.getDuration()); paint(seek, Number(seek.value) / 10); });
-      seek.addEventListener('change', () => { mp.seekTo((Number(seek.value) / 1000) * mp.getDuration(), true); seeking = false; show(); });
-      const paint = (slider, pct) => slider.style.setProperty('--v', `${pct}%`);
-
-      // ----- settings menu (kickstiny MainMenu / QualityMenu) -----
-      let page = 'main';
-      function item(label, value, onClick, opts = {}) {
-        const b = el('button', 'ks-item' + (opts.active ? ' ks-item--active' : ''));
-        b.type = 'button';
-        b.setAttribute('role', opts.role || 'menuitem');
-        b.append(el('span', '', label));
-        if (opts.switchOn != null) {
-          b.setAttribute('aria-checked', String(opts.switchOn));
-          b.append(el('span', 'ks-switch'));
-        } else if (value != null) {
-          const v = el('span', 'ks-item__value', value);
-          if (opts.nav) v.appendChild(svg('right', 16));
-          b.append(v);
+  // ----- Kick and Twitch (both use Amazon IVS) -----
+  // Like kickstiny, find the IVS player object through React's internals.
+  function findIvsCore() {
+    const want = ['setQuality', 'setAutoQualityMode', 'setVolume', 'setMuted', 'getQualities'];
+    const ok = (v) => { if (!v || typeof v !== 'object') return null; const t = v.core && typeof v.core === 'object' ? v.core : v; return want.every((n) => typeof t[n] === 'function') ? t : null; };
+    const v = document.querySelector('video');
+    const starts = [v, ...document.querySelectorAll('[data-a-target="video-ref"], .video-player, [class*="player"]')].filter(Boolean).slice(0, 40);
+    for (const node of starts) {
+      let fib = null;
+      for (const k in node) if (k.startsWith('__reactFiber$')) { fib = node[k]; break; }
+      let n = 0;
+      while (fib && n++ < 300) {
+        if (fib.tag === 0 || fib.tag === 1) {
+          let h = fib.memoizedState;
+          while (h) { const ms = h.memoizedState; const c = ok(ms && typeof ms === 'object' && 'current' in ms ? ms.current : null); if (c) return c; h = h.next; }
         }
-        b.addEventListener('click', (ev) => { ev.stopPropagation(); onClick(); });
-        return b;
+        const props = fib.memoizedProps;
+        if (props && typeof props === 'object') for (const k of Object.keys(props)) { const c = ok(props[k]); if (c) return c; }
+        fib = fib.return;
       }
-      function header(label) {
-        const h = el('button', 'ks-menu__header');
-        h.type = 'button';
-        h.append(svg('left', 16), el('span', '', label));
-        h.addEventListener('click', (ev) => { ev.stopPropagation(); page = 'main'; drawMenu(); });
-        return h;
-      }
-      const qualityLabel = () => (quality === 'auto' ? `Auto${mp.getPlaybackQuality && QUALITY[mp.getPlaybackQuality()] ? ` (${QUALITY[mp.getPlaybackQuality()]})` : ''}` : QUALITY[quality] || quality);
-      function drawMenu() {
-        const kids = [];
-        if (page === 'main') {
-          const levels = (mp.getAvailableQualityLevels() || []).filter((q) => QUALITY[q]);
-          if (levels.length) kids.push(item('Quality', qualityLabel(), () => { page = 'quality'; drawMenu(); }, { nav: true }));
-          if (!isLive()) kids.push(item('Speed', `${mp.getPlaybackRate()}x`, () => { page = 'speed'; drawMenu(); }, { nav: true }));
-          const tracks = (() => { try { return mp.getOption('captions', 'tracklist') || []; } catch { return []; } })();
-          if (tracks.length && typeof mp.toggleSubtitles === 'function') {
-            kids.push(item('Captions', null, () => { mp.toggleSubtitles(); setTimeout(drawMenu, 100); }, { role: 'menuitemcheckbox', switchOn: !!(mp.isSubtitlesOn && mp.isSubtitlesOn()) }));
-          }
-          kids.push(item('Pause on Click', null, () => { clickToPause = !clickToPause; store.set('clickToPause', clickToPause); drawMenu(); }, { role: 'menuitemcheckbox', switchOn: clickToPause }));
-        } else if (page === 'quality') {
-          kids.push(header('Quality'), el('div', 'ks-menu__sep'));
-          const levels = (mp.getAvailableQualityLevels() || []).filter((q) => QUALITY[q]);
-          const order = [...levels.filter((q) => q !== 'auto'), 'auto'];
-          for (const q of order) {
-            kids.push(item(QUALITY[q], null, () => {
-              quality = q;
-              store.set('quality', q);
-              mp.setPlaybackQualityRange(q, q);
-              page = 'main';
-              drawMenu();
-            }, { role: 'menuitemradio', active: quality === q }));
-          }
-        } else if (page === 'speed') {
-          kids.push(header('Speed'), el('div', 'ks-menu__sep'));
-          for (const r of mp.getAvailablePlaybackRates() || [1]) {
-            kids.push(item(r === 1 ? 'Normal' : `${r}x`, null, () => { mp.setPlaybackRate(r); page = 'main'; drawMenu(); }, { role: 'menuitemradio', active: mp.getPlaybackRate() === r }));
-          }
-        }
-        menu.replaceChildren(...kids);
-      }
-      function toggleMenu(force) {
-        const open = force != null ? force : menu.hidden;
-        page = 'main';
-        if (open) drawMenu();
-        menu.hidden = !open;
-        settingsBtn.setAttribute('aria-expanded', String(open));
-        root.classList.toggle('ks-menu-open', open);
-        show();
-      }
-
-      // ----- visibility (kickstiny useControlsVisibility: hide after 3s without movement) -----
-      function show() {
-        root.classList.remove('ks--idle');
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => {
-          if (hovering || !menu.hidden || !playing()) return;
-          root.classList.add('ks--idle');
-        }, 3000);
-      }
-      root.addEventListener('mousemove', show);
-      root.addEventListener('touchstart', show, { passive: true });
-      bar.addEventListener('mouseenter', () => { hovering = true; show(); });
-      bar.addEventListener('mouseleave', () => { hovering = false; show(); });
-      document.addEventListener('mouseleave', () => { if (playing() && menu.hidden) { clearTimeout(idleTimer); root.classList.add('ks--idle'); } });
-      surface.addEventListener('click', () => {
-        if (!menu.hidden) { toggleMenu(false); return; }
-        if (clickToPause) togglePlay(); else show();
-      });
-      surface.addEventListener('dblclick', () => toggleFullscreen());
-      document.addEventListener('click', (ev) => { if (!menu.hidden && !menu.contains(ev.target) && ev.target !== settingsBtn) toggleMenu(false); });
-
-      // Keyboard (kickstiny: Space, M, F). Captured first so YouTube's own handlers don't also fire.
-      window.addEventListener('keydown', (ev) => {
-        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-        const t = ev.target;
-        if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) && t.type !== 'range') return;
-        const k = ev.key.toLowerCase();
-        const handled = { ' ': togglePlay, k: togglePlay, m: toggleMute, f: toggleFullscreen,
-          escape: () => (!menu.hidden ? toggleMenu(false) : null),
-          arrowleft: () => { if (!isLive()) mp.seekTo(Math.max(0, mp.getCurrentTime() - 5), true); show(); },
-          arrowright: () => { if (!isLive()) mp.seekTo(mp.getCurrentTime() + 5, true); show(); },
-        }[k];
-        if (!handled) return;
-        ev.preventDefault();
-        ev.stopImmediatePropagation();
-        handled();
-      }, true);
-
-      // ----- keep the bar in sync with the player -----
-      let lastTitle = '';
-      function sync() {
-        const p = playing();
-        if (playBtn.dataset.state !== String(p)) { playBtn.dataset.state = String(p); setBtn(playBtn, p ? 'pause' : 'play', p ? 'Pause (Space)' : 'Play (Space)'); }
-        const muted = mp.isMuted();
-        const v = muted ? 0 : mp.getVolume();
-        const icon = muted || v === 0 ? 'volX' : v < 50 ? 'vol1' : 'vol';
-        if (muteBtn.dataset.icon !== icon) { muteBtn.dataset.icon = icon; setBtn(muteBtn, icon, muted ? 'Unmute (M)' : 'Mute (M)'); }
-        if (document.activeElement !== volSlider) { volSlider.value = String(v); paint(volSlider, v); }
-        const fs = !!document.fullscreenElement;
-        if (fsBtn.dataset.fs !== String(fs)) { fsBtn.dataset.fs = String(fs); setBtn(fsBtn, fs ? 'minimize' : 'maximize', fs ? 'Exit fullscreen (F)' : 'Fullscreen (F)'); }
-        const d = mp.getVideoData() || {};
-        const live = isLive();
-        const title = `${d.author || ''}|${d.title || ''}|${live}`;
-        if (title !== lastTitle) {
-          lastTitle = title;
-          nameText.textContent = d.author || 'YouTube';
-          info.title = d.title || '';
-          dot.style.display = live ? '' : 'none';
-        }
-        seekRow.hidden = live;
-        const cur = mp.getCurrentTime() || 0;
-        const dur = mp.getDuration() || 0;
-        meta.textContent = live ? 'LIVE' : ''; // videos show their time on the seek row instead
-        if (!live && !seeking) {
-          tCur.textContent = fmt(cur);
-          tDur.textContent = fmt(dur);
-          const pct = dur ? (cur / dur) * 100 : 0;
-          seek.value = String(Math.round(pct * 10));
-          paint(seek, pct);
-        }
-        // Ads and error/age screens need YouTube's own UI (skip button, sign-in prompts).
-        const native = mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting') || !!d.errorCode;
-        document.documentElement.classList.toggle('ks-native', native);
-        if (!p && root.classList.contains('ks--idle')) root.classList.remove('ks--idle');
-      }
-      for (const ev of ['play', 'pause', 'volumechange', 'durationchange', 'loadedmetadata', 'seeked']) video.addEventListener(ev, sync);
-      document.addEventListener('fullscreenchange', sync);
-      setInterval(sync, 500);
-      if (quality !== 'auto') setTimeout(() => { try { mp.setPlaybackQualityRange(quality, quality); } catch { /* ignore */ } }, 1000);
-      sync();
-      show();
-      window.dggYt = { root, sync, get clickToPause() { return clickToPause; } }; // for tests
     }
+    return null;
+  }
+
+  function ivsPlayerControls(platform) {
+    const dgg = embeddedOnDgg();
+    if (!dgg) return;
+    const started = Date.now();
+    const start = () => {
+      const core = findIvsCore();
+      const video = (core && core.getHTMLVideoElement && core.getHTMLVideoElement()) || document.querySelector('video');
+      if (!core || !video || !document.body) { if (Date.now() - started < 60000) setTimeout(start, 400); return; }
+      const params = new URLSearchParams(location.search);
+      const qualities = () => (core.getQualities() || []).slice().sort((x, y) => (y.height || 0) - (x.height || 0));
+      let bar = null;
+      if (platform === 'twitch') {
+        const channel = params.get('channel');
+        const vod = params.get('video');
+        bar = mountControlsBar({
+          storeKey: 'dggTw', video, siteIcon: 'twitch', siteLabel: 'Watch on Twitch',
+          // Twitch draws everything over the video in .video-player__overlay: hide it, except its
+          // offline panel (shown with native mode anyway).
+          css: `html:not(.ks-native) .video-player__overlay > *:not(.offline-embeds) { display: none !important; }`,
+          isPlaying: () => !core.isPaused(), play: () => core.play(), pause: () => core.pause(),
+          isMuted: () => core.isMuted(), mute: () => core.setMuted(true), unmute: () => core.setMuted(false),
+          getVolume: () => Math.round(core.getVolume() * 100), setVolume: (v) => core.setVolume(v / 100),
+          isLive: () => !!channel, author: () => (core.getLoadedChannelLogin && core.getLoadedChannelLogin()) || channel || 'Twitch', title: () => '',
+          current: () => core.getPosition(), duration: () => (channel ? 0 : core.getDuration()), seek: (t) => core.seekTo && core.seekTo(t),
+          qualities: () => qualities().map((q) => ({ value: q.group, label: q.name })),
+          currentQualityLabel: () => (core.getQuality() || {}).name || '',
+          setQuality: (v) => {
+            if (v === 'auto') { core.setAutoQualityMode(true); return; }
+            const q = qualities().find((x) => x.group === v);
+            if (q) { core.setAutoQualityMode(false); core.setQuality(q); }
+          },
+          rates: () => (channel ? [] : [0.5, 0.75, 1, 1.25, 1.5, 2]), rate: () => core.getPlaybackRate(), setRate: (r) => core.setPlaybackRate(r),
+          captions: () => null,
+          openSite: () => window.open(vod ? `https://www.twitch.tv/videos/${encodeURIComponent(vod.replace(/^v/, ''))}` : `https://www.twitch.tv/${encodeURIComponent(channel || '')}`, '_blank', 'noopener'),
+          // ads, the offline panel and content-warning gates keep Twitch's own UI
+          native: () => !!document.querySelector('[data-a-target="video-ad-label"], [data-a-target="video-ad-countdown"], .offline-embeds, [data-a-target*="content-classification"], [data-a-target*="mature"]'),
+        });
+      }
+      // Grid commands: mute, volume, and a 480p limit for small tiles (only while quality is Auto).
+      let cap = 'none';
+      const applyCap = () => {
+        if (!core.setAutoMaxQuality || !core.isAutoQualityMode() || (bar && bar.userQuality() !== 'auto')) return;
+        const qs = qualities();
+        if (!qs.length) return;
+        const max = cap === 'low' ? qs.find((q) => q.height && q.height <= 480) || qs[qs.length - 1] : qs[0];
+        core.setAutoMaxQuality(max);
+        // The automatic mode only honours a new maximum at its next switch, which can take a long
+        // time on a good connection; step down now, then hand control back to auto (still capped).
+        const now = core.getQuality() || {};
+        if (cap === 'low' && (now.height || 0) > (max.height || 0)) {
+          core.setQuality(max);
+          core.setAutoQualityMode(true);
+          core.setAutoMaxQuality(max);
+        }
+      };
+      const report = linkToGrid(dgg, (cmd) => {
+        if ('muted' in cmd) core.setMuted(!!cmd.muted);
+        if ('volume' in cmd) core.setVolume(Math.max(0, Math.min(1, cmd.volume / 100)));
+        if (cmd.cap) { cap = cmd.cap; applyCap(); }
+      });
+      let lastCount = 0;
+      setInterval(() => {
+        const qs = qualities();
+        if (qs.length !== lastCount) { lastCount = qs.length; applyCap(); } // qualities appear once playback starts
+        const q = core.getQuality() || {};
+        report({ platform, muted: core.isMuted(), volume: Math.round(core.getVolume() * 100), quality: q.name || '', height: q.height || 0, capped: cap === 'low' && qs.length > 0 });
+      }, 500);
+    };
+    start();
   }
 })();
