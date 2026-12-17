@@ -348,7 +348,7 @@ await test('Add Stream popover: paste a link, inline errors, styled like the sit
   const addBox = await pageBtn('Add Stream').boundingBox();
   assert(Math.abs(popBox.x - addBox.x) < 1 || Math.abs(popBox.x + popBox.width - (addBox.x + addBox.width)) < 1, 'popover lines up with the Add Stream button (left or right edge)');
   assert(popBox.y >= 0 && popBox.y + popBox.height <= 900, `popover fits on screen: ${JSON.stringify(popBox)}`);
-  eq(await addViaPopover('not a stream'), "That doesn't look like a Twitch, Kick, YouTube, Rumble or Vimeo stream", 'bad input explained inline');
+  eq(await addViaPopover('not a stream'), "That doesn't look like a Twitch, Kick, YouTube, Rumble, Vimeo or Linkers stream", 'bad input explained inline');
   eq((await state()).list.length, 3, 'nothing added for bad input');
   eq(await addViaPopover('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), '', 'pasted YouTube link accepted');
   await until(async () => (await state()).tiles.length === 4, '4 tiles');
@@ -571,7 +571,10 @@ await test('keyboard: 1–4 pick the sound, F enlarges it, Esc exits; ignored wh
   eq((await state()).list.length, 3, '...and leaves the grid alone');
   await focusPage();
   await page.keyboard.press('Escape');
-  await until(async () => (await state()).list.length === 0, 'Esc exits the grid');
+  await toastShown('Press Esc again');
+  eq((await state()).list.length, 3, 'one Esc only warns');
+  await page.keyboard.press('Escape');
+  await until(async () => (await state()).list.length === 0, 'a second Esc exits the grid');
   await until(async () => /player\.kick\.com\/destiny/.test((await state()).native || ''), 'back to the stream you were hearing', 10000);
 });
 
@@ -1011,7 +1014,7 @@ await test('Cinema Mode: stream 1\'s bar carries Add, Picture in Picture and Exi
   const shown = () => page.evaluate((k) => [...window.dggMulti.root.querySelectorAll(`.dggm-tile[data-key="${k}"] .dggm-btn-theater`)].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.getAttribute('aria-label')), k);
   eq(await shown(), [], 'not on the bar outside Cinema Mode');
   await toggleTheater();
-  eq(await shown(), ['Add a stream', 'Picture in Picture', 'Exit grid (Esc)'], 'on stream 1\'s bar in Cinema Mode');
+  eq(await shown(), ['Add a stream', 'Picture in Picture', 'Exit grid (Esc twice)'], 'on stream 1\'s bar in Cinema Mode');
   for (const other of (await state()).list.slice(1)) eq(await page.evaluate((o) => [...window.dggMulti.root.querySelectorAll(`.dggm-tile[data-key="${o}"] .dggm-btn-theater`)].filter((b) => getComputedStyle(b).display !== 'none').length, other), 0, 'not on the other streams\' bars');
   await openBar(k);
   await page.locator(`.dggm-tile[data-key="${k}"] .dggm-btn-theater[aria-label="Add a stream"]`).click();
@@ -1020,7 +1023,7 @@ await test('Cinema Mode: stream 1\'s bar carries Add, Picture in Picture and Exi
   assert(pop.y >= 0 && pop.y + pop.height <= 900, 'the box fits on screen');
   await closePopover();
   await openBar(k);
-  await page.locator(`.dggm-tile[data-key="${k}"] .dggm-btn-theater[aria-label="Exit grid (Esc)"]`).click();
+  await page.locator(`.dggm-tile[data-key="${k}"] .dggm-btn-theater[aria-label="Exit grid (Esc twice)"]`).click();
   await until(async () => (await state()).list.length === 0, 'Exit leaves the grid');
   await toggleTheater();
 });
@@ -1136,7 +1139,7 @@ await test('zoomed in (short player): the site hides its button row, so stream 1
   eq(await rowShown(), false, 'the site hid its button row');
   const bars = await barReport();
   for (const b of bars) {
-    eq(b.grid, b.first ? ['Add a stream', 'Picture in Picture', 'Exit grid (Esc)'] : [], `${b.key}: grid buttons only on stream 1's bar`);
+    eq(b.grid, b.first ? ['Add a stream', 'Picture in Picture', 'Exit grid (Esc twice)'] : [], `${b.key}: grid buttons only on stream 1's bar`);
     assert(b.inside && !b.overflow, `${b.key}: bar fits its stream ${JSON.stringify(b)}`);
   }
   const k = bars.find((b) => b.first).key;
