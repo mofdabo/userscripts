@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, '_site');
-const repo = process.env.GITHUB_REPOSITORY || 'mofdabo/dgg-multistream';
+const repo = process.env.GITHUB_REPOSITORY || 'mofdabo/userscripts';
 const [owner, name] = repo.split('/');
 const baseUrl = (process.env.SITE_URL || `https://${owner.toLowerCase()}.github.io/${name}`).replace(/\/$/, '');
 

@@ -8,7 +8,7 @@ It is built to feel like part of the site: it uses destiny.gg's own buttons, DGG
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) (or Violentmonkey).
    - Chrome/Edge: also turn on **Developer Mode** on the extensions page and Tampermonkey's **Allow User Scripts** setting.
-2. Open the [userscripts site](https://mofdabo.github.io/dgg-multistream/) and click **Install**, then confirm in the tab Tampermonkey opens. Installed this way, it updates itself.
+2. Open the [userscripts site](https://mofdabo.github.io/userscripts/) and click **Install**, then confirm in the tab Tampermonkey opens. Installed this way, it updates itself.
    - Or by hand: Tampermonkey dashboard → **+** (Create a new script) → replace everything with the contents of `dgg-multistream.user.js` → **Ctrl+S**. A copy pasted in by hand doesn't update itself.
 3. Reload `destiny.gg/bigscreen`.
 
