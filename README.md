@@ -8,7 +8,8 @@ It is built to feel like part of the site: it uses destiny.gg's own buttons, DGG
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) (or Violentmonkey).
    - Chrome/Edge: also turn on **Developer Mode** on the extensions page and Tampermonkey's **Allow User Scripts** setting.
-2. Tampermonkey dashboard → **+** (Create a new script) → replace everything with the contents of `dgg-multistream.user.js` → **Ctrl+S**.
+2. Open the [userscripts site](https://mofdabo.github.io/userscripts/) and click **Install**, then confirm in the tab Tampermonkey opens. Installed this way, it updates itself.
+   - Or by hand: Tampermonkey dashboard → **+** (Create a new script) → replace everything with the contents of `dgg-multistream.user.js` → **Ctrl+S**. A copy pasted in by hand doesn't update itself.
 3. Reload `destiny.gg/bigscreen`.
 
 The script runs on `destiny.gg/bigscreen` and inside the YouTube, Twitch and Kick players that sit on destiny.gg. It does nothing anywhere else, including those players on other sites.
@@ -108,3 +109,11 @@ HEADED=1 npm test   # watch it run
 `window.dggMulti` exposes a small console API for debugging: `add('twitch/xqc')`, `remove(key)`, `audio(key)`, `volume(key, 0-100)`, `main(key)`, `clear()`, `list`.
 
 Some tests depend on what's live at the time. They pick live Kick and Twitch channels from the site's feed, and skip with a note when there are none, or when Destiny is offline and nothing is hosted.
+
+## Userscripts site
+
+`site/build.mjs` builds a small install page into `_site/`: every `*.user.js` at the top of the repo or in `scripts/` gets a card with an Install button, and the published copy gets `@downloadURL`/`@updateURL` pointing at the site so installs update themselves. Bump `@version` when you change a script, or Tampermonkey won't pick up the update. `.github/workflows/pages.yml` publishes it to GitHub Pages on every push to `main`. To add another script, drop its `.user.js` file in `scripts/`.
+
+```bash
+node site/build.mjs   # then open _site/index.html
+```
