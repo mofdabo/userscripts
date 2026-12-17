@@ -19,7 +19,7 @@ The script runs on `destiny.gg/bigscreen` and inside the YouTube, Twitch and Kic
 - The buttons sit in a row under the stream title at every window size (in portrait or narrow windows the site would otherwise stack them beside the title).
 - A stream can only be in the grid once, however its name is capitalised, including the stream that was already on screen when Destiny is live or hosting someone.
 - **Add Stream** (in that row, after the site's own buttons) opens a box where you can:
-  - paste a Twitch, Kick, YouTube, Rumble or Vimeo link, or type `twitch/xqc`, `kick/destiny`, `youtube/VIDEO_ID` (for Rumble, use the video's Embed link from its Share menu: the page link's ID isn't the player's);
+  - paste a Twitch, Kick, YouTube, Rumble, Vimeo or Linkers (`linkers.ooo/user/<name>`) link, or type `twitch/xqc`, `kick/destiny`, `youtube/VIDEO_ID`, `linkers/<name>` (for Rumble, use the video's Embed link from its Share menu: the page link's ID isn't the player's);
   - pick from **Destiny is live** and **Chat is watching**, with thumbnails, titles and watcher counts.
   - The `2/4` count shows how full the grid is. Problems (bad link, duplicate, full grid, a stream banned on bigscreen) are explained in the box.
 - **Picture in Picture** switches layout: stream 1 fills the player and the others float as small windows up its right side. Click again for the grid.
@@ -46,7 +46,7 @@ Every stream has a small pull-down tab hanging from the **middle of its top edge
 The bar shows as much as fits its stream: on smaller tiles (or with a long YouTube title, or a zoomed-in page) it drops the platform name, then the button text (hovering still says what each does), then the channel name, and on the very smallest tiles Enlarge, Main and Remove (F, dragging the tab, and Exit still cover those). In Picture in Picture the main stream's tab and bar sit in the space left of the small windows; when that space is too narrow, the bar opens over the windows while it's up.
 
 Status:
-- **Offline** appears on the tab when a channel isn't live.
+- **Offline** appears on the tab when a channel isn't live (Twitch and Linkers players report this themselves).
 - Streams **banned on bigscreen** are refused, or shown as a "Blocked on bigscreen" card with the reason if one was saved earlier. They never play.
 
 ### Keyboard
@@ -84,7 +84,7 @@ Kick keeps its own player, or kickstiny if you have it installed. There the scri
 Players are other sites' iframes.
 - **YouTube and Twitch:** they accept mute and volume commands, so switching sound is instant with no reload.
 - **Kick:** it has no such API, but the script also runs inside Kick's player and takes the grid's commands there, using the same internal player object kickstiny uses. So Kick switches instantly too, and it works alongside kickstiny.
-- **Rumble, Vimeo and the rest:** they're started muted or unmuted, and switching sound to or from them reloads those players. Kick falls back to this too if the script isn't running inside its player.
+- **Linkers, Rumble, Vimeo and the rest:** they're started muted or unmuted, and switching sound to or from them reloads those players. Kick falls back to this too if the script isn't running inside its player.
 
 ## Privacy
 

@@ -27,7 +27,7 @@ It lives inside bigscreen rather than beside it: it reuses DGG's own live feed (
 
 ## Capabilities and Constraints
 
-- Grid of up to 4 streams (Twitch live/VOD/clip, YouTube, Kick live/VOD, Rumble, Vimeo, Facebook, AngelThump, matching bigscreen's own platforms); one stream has sound at a time.
+- Grid of up to 4 streams (Twitch live/VOD/clip, YouTube, Kick live/VOD, Rumble, Vimeo, Facebook, AngelThump, Linkers (linkers.ooo), matching bigscreen's own platforms); one stream has sound at a time.
 - Players are other sites' cross-origin iframes. YouTube and Twitch accept mute/volume commands; Kick and others can only be muted by reloading with a URL flag.
 - Userscript only: no server, no accounts, no data beyond `localStorage` and the public `wss://live.destiny.gg` feed.
 - Must never break the site's own behaviour (its routing, title, player rebuilds, theater sizing, banned-embed rules); the grid lives in a shadow root for this reason.

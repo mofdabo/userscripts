@@ -58,12 +58,14 @@
   // ---------- embed key helpers ----------
   const splitKey = (key) => { const i = key.indexOf('/'); return [key.slice(0, i), key.slice(i + 1)]; };
   // One spelling per stream, so "kick/AnythingElse" and "kick/anythingelse" are the same entry.
-  // Channel names are case-insensitive; YouTube IDs and Facebook paths are not.
+  // Channel names are case-insensitive; YouTube IDs and Facebook paths are not, and Linkers
+  // names are passed to linkers.ooo as written.
+  const CASE_SENSITIVE = new Set(['youtube', 'facebook', 'linkers']);
   const canon = (key) => {
     if (!key || key === CURRENT) return key;
     const [p, id] = splitKey(key);
     const platform = p.toLowerCase();
-    return `${platform}/${platform === 'youtube' || platform === 'facebook' ? id : id.toLowerCase()}`;
+    return `${platform}/${CASE_SENSITIVE.has(platform) ? id : id.toLowerCase()}`;
   };
   const normKey = (k) => canon(decodeURIComponent(k).replace(/\/+$/, ''));
   // Saved grids from older versions may hold the same stream in two spellings.
@@ -92,7 +94,7 @@
   const keyFromInput = (raw) => {
     const s = (raw || '').trim();
     if (!s) return null;
-    if (!/^https?:/i.test(s) && !/\.(com|tv|be|gg)\//i.test(s)) return keyFromHref(s.startsWith('#') ? s : '#' + s);
+    if (!/^https?:/i.test(s) && !/\.(com|tv|be|gg|ooo)\//i.test(s)) return keyFromHref(s.startsWith('#') ? s : '#' + s);
     try {
       const u = new URL(/^https?:/i.test(s) ? s : 'https://' + s);
       const h = u.hostname.replace(/^www\.|^m\./, '');
@@ -110,6 +112,9 @@
         if ((p[0] === 'live' || p[0] === 'shorts' || p[0] === 'embed') && p[1]) return 'youtube/' + p[1];
       }
       if (h === 'rumble.com' && p[0] === 'embed' && p[1]) return 'rumble/' + p[1];
+      // linkers.ooo/user/<name> (the form chat links use) or its player address
+      if (h === 'linkers.ooo' && p[0] === 'user' && /^\w+$/.test(p[1] || '')) return 'linkers/' + p[1];
+      if (h === 'linkers.ooo' && p[0] === 'streaming' && p[1] === 'embed' && p[2] === 'player' && p[3]) return 'linkers/' + p[3];
       // vimeo.com/123, vimeo.com/channels/staffpicks/123, player.vimeo.com/video/123: the number is the video
       if (h === 'vimeo.com' || h === 'player.vimeo.com') { const id = [...p].reverse().find((x) => /^\d+$/.test(x)); if (id) return 'vimeo/' + id; }
     } catch { /* ignore */ }
@@ -133,10 +138,11 @@
     kick: (c) => `https://player.kick.com/${enc(c)}?autoplay=true`,
     'kick-vod': (p) => { const [ch, id] = p.split('/'); return `/api/kick/vod/${enc(ch)}/${enc(id)}`; },
     angelthump: (c) => `https://player.angelthump.com/?channel=${enc(c)}`,
+    linkers: (c) => `https://linkers.ooo/streaming/embed/player/${enc(c)}?autoplay=1`,
   };
   const PLATFORM_NAMES = {
     twitch: 'Twitch', 'twitch-vod': 'Twitch VOD', 'twitch-clip': 'Twitch Clip', youtube: 'YouTube', facebook: 'Facebook',
-    rumble: 'Rumble', vimeo: 'Vimeo', kick: 'Kick', 'kick-vod': 'Kick VOD', angelthump: 'AngelThump',
+    rumble: 'Rumble', vimeo: 'Vimeo', kick: 'Kick', 'kick-vod': 'Kick VOD', angelthump: 'AngelThump', linkers: 'Linkers',
   };
 
   const nativeFrame = () => document.querySelector('#embed > iframe.embed-frame');
@@ -156,6 +162,7 @@
     else if (/(^|\.)rumble\.com$/.test(u.hostname) && p[0] === 'embed' && p[1]) key = `rumble/${p[1]}`;
     else if (u.hostname === 'player.vimeo.com' && p[0] === 'video' && p[1]) key = `vimeo/${p[1]}`;
     else if (u.hostname === 'player.angelthump.com' && q('channel')) key = `angelthump/${q('channel')}`;
+    else if (u.hostname === 'linkers.ooo' && p[0] === 'streaming' && p[1] === 'embed' && p[2] === 'player' && p[3]) key = `linkers/${decodeURIComponent(p[3])}`;
     return key ? canon(key) : null;
   }
 
@@ -192,6 +199,8 @@
     const u = new URL(url, location.href);
     const kind = kindOf(u.href);
     if (kind === 'youtube') { u.searchParams.set('enablejsapi', '1'); u.searchParams.set('origin', location.origin); }
+    // Linkers' player autoplays muted unless told muted=0.
+    if (key === audioKey && splitKey(key)[0] === 'linkers') u.searchParams.set('muted', '0');
     if (key !== audioKey) {
       const p = splitKey(key)[0];
       if (kind === 'twitch' || p === 'twitch-clip' || p === 'kick') u.searchParams.set('muted', 'true');
@@ -257,7 +266,10 @@
   }
   const applyQualityAll = () => { for (const k of tiles.keys()) applyQuality(k); };
 
+  const LINKERS_ORIGIN = 'https://linkers.ooo';
+  const linkersInfo = new Map(); // key -> { title } reported by the Linkers player
   function onPlayerMessage(ev) {
+    if (ev.origin === LINKERS_ORIGIN) return onLinkersMessage(ev);
     if (ev.origin !== YT_ORIGIN && ev.origin !== TW_ORIGIN && ev.origin !== KICK_ORIGIN) return;
     for (const [key, t] of tiles) {
       if (ev.source !== t.frame.contentWindow) continue;
@@ -304,6 +316,19 @@
         p.retries = (p.retries || 0) + 1;
         setTimeout(() => { p.correcting = false; applyAudio(key, true); }, 300);
       }
+      return;
+    }
+  }
+  // The Linkers player reports its channel's state (offline, starting, live, …) and title.
+  function onLinkersMessage(ev) {
+    const d = ev.data;
+    if (!d || d.source !== 'linkers-stream-embed' || d.type !== 'linkers:stream-state') return;
+    for (const [key, t] of tiles) {
+      if (ev.source !== t.frame.contentWindow) continue;
+      const title = typeof d.title === 'string' ? d.title : '';
+      if ((linkersInfo.get(key) || {}).title !== title) { linkersInfo.set(key, { title }); refreshTileInfo(); }
+      if (d.state === 'offline') setStatus(key, 'offline');
+      else if (t.statusKind === 'offline') setStatus(key, null);
       return;
     }
   }
@@ -410,7 +435,8 @@
     }
     const base = p.endsWith('-vod') ? rest.split('/')[0] : rest;
     const name = (md && md.displayName) || base;
-    return { name, meta: platform, full: md && md.title ? `${name} · ${md.title}` : `${name} · ${platform}` };
+    const title = (md && md.title) || (p === 'linkers' && (linkersInfo.get(key) || {}).title) || '';
+    return { name, meta: platform, full: title ? `${name} · ${title}` : `${name} · ${platform}` };
   }
 
   // ---------- icons (Lucide, same set the site and kickstiny use) ----------
@@ -779,7 +805,7 @@
       const rumblePage = !k && /(^|\/\/|\.)rumble\.com\/v[0-9a-z]+-/i.test(input.value.trim());
       const err = !input.value.trim() ? 'Paste a link, or type something like twitch/xqc'
         : rumblePage ? "For Rumble, use the video's Embed link (Share → Embed), not the page link"
-        : !(k && resolveUrl(k)) ? "That doesn't look like a Twitch, Kick, YouTube, Rumble or Vimeo stream"
+        : !(k && resolveUrl(k)) ? "That doesn't look like a Twitch, Kick, YouTube, Rumble, Vimeo or Linkers stream"
           : addStream(k);
       pop.querySelector('.dggm-pop__error').textContent = err || '';
       if (!err) input.value = '';
@@ -1148,7 +1174,8 @@
     const md = feedItem(key);
     const destiny = Object.values(feed.streams || {}).find((s) => s && s.id && `${s.platform}/${s.id}`.toLowerCase() === key.toLowerCase());
     if ((md && md.live === false && splitKey(key)[0] !== 'youtube') || (destiny && destiny.live === false)) setStatus(key, 'offline');
-    else if (t.statusKind === 'offline' && t.player.kind !== 'twitch') setStatus(key, null); // Twitch reports its own online/offline
+    // Twitch and Linkers players report their own online/offline
+    else if (t.statusKind === 'offline' && t.player.kind !== 'twitch' && splitKey(key)[0] !== 'linkers') setStatus(key, null);
   }
 
   function updateTileState() {

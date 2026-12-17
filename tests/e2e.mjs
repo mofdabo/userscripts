@@ -348,7 +348,7 @@ await test('Add Stream popover: paste a link, inline errors, styled like the sit
   const addBox = await pageBtn('Add Stream').boundingBox();
   assert(Math.abs(popBox.x - addBox.x) < 1 || Math.abs(popBox.x + popBox.width - (addBox.x + addBox.width)) < 1, 'popover lines up with the Add Stream button (left or right edge)');
   assert(popBox.y >= 0 && popBox.y + popBox.height <= 900, `popover fits on screen: ${JSON.stringify(popBox)}`);
-  eq(await addViaPopover('not a stream'), "That doesn't look like a Twitch, Kick, YouTube, Rumble or Vimeo stream", 'bad input explained inline');
+  eq(await addViaPopover('not a stream'), "That doesn't look like a Twitch, Kick, YouTube, Rumble, Vimeo or Linkers stream", 'bad input explained inline');
   eq((await state()).list.length, 3, 'nothing added for bad input');
   eq(await addViaPopover('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), '', 'pasted YouTube link accepted');
   await until(async () => (await state()).tiles.length === 4, '4 tiles');
