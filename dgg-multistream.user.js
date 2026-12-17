@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DGG Bigscreen Multi-Stream
 // @namespace    dgg-multistream
-// @version      1.4.0
+// @version      1.4.1
 // @description  Watch several embeds at once on destiny.gg/bigscreen. Shift+click embed links, or use Add Stream, to add streams to a grid.
 // @match        https://www.destiny.gg/bigscreen*
 // @match        https://destiny.gg/bigscreen*
@@ -110,7 +110,8 @@
         if ((p[0] === 'live' || p[0] === 'shorts' || p[0] === 'embed') && p[1]) return 'youtube/' + p[1];
       }
       if (h === 'rumble.com' && p[0] === 'embed' && p[1]) return 'rumble/' + p[1];
-      if (h === 'vimeo.com' && p[0]) return 'vimeo/' + p[0];
+      // vimeo.com/123, vimeo.com/channels/staffpicks/123, player.vimeo.com/video/123: the number is the video
+      if (h === 'vimeo.com' || h === 'player.vimeo.com') { const id = [...p].reverse().find((x) => /^\d+$/.test(x)); if (id) return 'vimeo/' + id; }
     } catch { /* ignore */ }
     return null;
   };
@@ -213,7 +214,9 @@
     if (w && origin) w.postMessage({ dggm: 1, cmd }, origin);
   }
   // Push this tile's wanted mute/volume to its player.
-  function applyAudio(key) {
+  // `retry` is a correction after the player didn't follow: it doesn't extend the check window,
+  // so a player that keeps refusing (e.g. a browser blocking unmuted autoplay) isn't nagged forever.
+  function applyAudio(key, retry = false) {
     const t = tiles.get(key);
     if (!t || t.blocked) return;
     const muted = key !== audioKey;
@@ -224,7 +227,7 @@
       return;
     }
     // Sent even before the player says it's ready (it just ignores them then); re-sent on ready.
-    t.player.guardUntil = Date.now() + 5000;
+    if (!retry) { t.player.guardUntil = Date.now() + 5000; t.player.retries = 0; }
     if (t.player.kind === 'youtube') {
       post(t, { event: 'command', func: muted ? 'mute' : 'unMute', args: [] });
       post(t, { event: 'command', func: 'setVolume', args: [vol] });
@@ -296,9 +299,10 @@
       // command while starting up). Outside that window, the player's own controls are left alone.
       const wrongMute = 'muted' in p.reported && p.reported.muted !== (key !== audioKey);
       const wrongVolume = key === audioKey && 'volume' in p.reported && Math.abs(p.reported.volume - (volumes[key] ?? 100)) > 1;
-      if (hasAudioApi(p) && p.ready && Date.now() < (p.guardUntil || 0) && (wrongMute || wrongVolume) && !p.correcting) {
+      if (hasAudioApi(p) && p.ready && Date.now() < (p.guardUntil || 0) && (wrongMute || wrongVolume) && !p.correcting && (p.retries || 0) < 3) {
         p.correcting = true;
-        setTimeout(() => { p.correcting = false; applyAudio(key); }, 300);
+        p.retries = (p.retries || 0) + 1;
+        setTimeout(() => { p.correcting = false; applyAudio(key, true); }, 300);
       }
       return;
     }
@@ -359,7 +363,7 @@
   function destinyLive() {
     return Object.values(feed.streams || {})
       .filter((s) => s && s.live && s.id && MAP[s.platform])
-      .map((s) => ({ key: `${s.platform}/${s.id}`, name: 'Destiny', platform: PLATFORM_NAMES[s.platform], title: s.status_text || '', viewers: s.viewers, preview: s.preview }));
+      .map((s) => ({ key: canon(`${s.platform}/${s.id}`), name: 'Destiny', platform: PLATFORM_NAMES[s.platform], title: s.status_text || '', viewers: s.viewers, preview: s.preview }));
   }
   function chatWatching() {
     return feed.embeds
@@ -368,7 +372,7 @@
         const id = e.mediaItem.identifier;
         const md = e.mediaItem.metadata || {};
         const p = id.platform.toLowerCase();
-        return { key: `${p}/${id.mediaId}`, name: md.displayName || id.mediaId, platform: PLATFORM_NAMES[p] || p, title: md.title || '', live: md.live, count: e.count, preview: md.previewUrl };
+        return { key: canon(`${p}/${id.mediaId}`), name: md.displayName || id.mediaId, platform: PLATFORM_NAMES[p] || p, title: md.title || '', live: md.live, count: e.count, preview: md.previewUrl };
       })
       .filter((s) => !bannedReason(s.key))
       .sort((a, b) => (b.count || 0) - (a.count || 0))
@@ -771,7 +775,10 @@
       ev.preventDefault();
       const input = pop.querySelector('.dggm-input');
       const k = keyFromInput(input.value);
+      // A Rumble video page's id isn't its player's id, so only the Embed link can be used.
+      const rumblePage = !k && /(^|\/\/|\.)rumble\.com\/v[0-9a-z]+-/i.test(input.value.trim());
       const err = !input.value.trim() ? 'Paste a link, or type something like twitch/xqc'
+        : rumblePage ? "For Rumble, use the video's Embed link (Share → Embed), not the page link"
         : !(k && resolveUrl(k)) ? "That doesn't look like a Twitch, Kick, YouTube, Rumble or Vimeo stream"
           : addStream(k);
       pop.querySelector('.dggm-pop__error').textContent = err || '';
@@ -857,7 +864,7 @@
     count.className = 'dggm-count';
     add.append(count);
     const pipBtn = pageBtn('pip', 'Picture in Picture', 'One stream full size, the others in small windows', () => toggleLayout());
-    const exit = pageBtn('square', 'Exit Grid', 'Close the grid and keep watching one stream (Esc)', () => clearGrid());
+    const exit = pageBtn('square', 'Exit Grid', 'Close the grid and keep watching one stream (Esc twice)', () => clearGrid());
     const hostRow = document.getElementById('control-buttons');
     if (hostRow) {
       const wrap = document.createElement('span');
@@ -1047,7 +1054,7 @@
     // the bar carries Add, Picture in Picture and Exit instead.
     const theaterAdd = iconBtn('plus', 'Add a stream', () => togglePopover(theaterAdd));
     const theaterPip = iconBtn('pip', 'Picture in Picture', () => toggleLayout());
-    const theaterExit = iconBtn('square', 'Exit grid (Esc)', () => clearGrid());
+    const theaterExit = iconBtn('square', 'Exit grid (Esc twice)', () => clearGrid());
     for (const b of [theaterAdd, theaterPip, theaterExit]) b.classList.add('dggm-btn-theater');
     right.append(audioBtn, slider, focusBtn, mainBtn, theaterAdd, theaterPip, theaterExit, removeBtn);
     const sep = document.createElement('span');
@@ -1186,8 +1193,12 @@
     updateTileState();
     applyQualityAll(); // the stream you hear always gets full quality
   }
+  const MAX_VOLUMES = 30; // remembered per stream; the oldest are forgotten
   function setVolume(key, v) {
+    delete volumes[key]; // re-insert so it counts as the most recent
     volumes[key] = v;
+    const keys = Object.keys(volumes);
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_VOLUMES))) if (!list.includes(k)) delete volumes[k];
     persist();
     const t = tiles.get(key);
     if (t) { t.slider.value = String(v); t.slider.style.setProperty('--v', `${v}%`); }
@@ -1363,8 +1374,14 @@
         // A player we can't name: keep showing its address as tile 1.
         cache.set(CURRENT, src);
         list.push(CURRENT);
+      } else {
+        // Nothing on screen to pair it with (Destiny offline, no stream picked): a grid of one is
+        // just the normal player, so let the site play it.
+        location.hash = key;
+        toast(`Playing ${shortName(key)}`);
+        return '';
       }
-      audioKey = list[0] || key;
+      audioKey = list[0];
     }
     list.push(key);
     persist();
@@ -1408,13 +1425,18 @@
   });
 
   // ---------- keyboard shortcuts ----------
+  let escArmed = 0; // when Esc was last pressed with the grid up
   document.addEventListener('keydown', (ev) => {
     if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const tgt = ev.target;
     const typing = tgt && (tgt.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tgt.tagName));
     if (ev.key === 'Escape') {
       if (closePopover()) { ev.preventDefault(); popAnchor && popAnchor.focus(); return; }
-      if (!typing && gridActive() && !document.fullscreenElement) { ev.preventDefault(); clearGrid(); }
+      if (!typing && gridActive() && !document.fullscreenElement) {
+        // Closing the grid throws away the chosen streams, so a stray Esc only warns.
+        ev.preventDefault();
+        if (Date.now() - escArmed < 2000) { escArmed = 0; clearGrid(); } else { escArmed = Date.now(); toast('Press Esc again to close the grid'); }
+      }
       return;
     }
     if (typing || !gridActive()) return;
@@ -1520,6 +1542,27 @@
     player: (key) => { const t = tiles.get(key); return t ? { kind: t.player.kind, ready: t.player.ready, inFrame: !!t.player.inFrame, cap: t.player.cap, status: t.statusKind, ...t.player.reported } : null; },
   };
 
+  // Opening bigscreen with a stream in the address (a link from elsewhere, or typed) shows that
+  // stream as stream 1 of a restored grid; with no stream in the address, the address follows
+  // stream 1 so the site's title and badges match the grid.
+  if (gridActive()) {
+    const k = currentHashKey();
+    if (k && resolveUrl(k)) { // (a banned stream shows its Blocked card once the feed arrives)
+      if (!list.includes(k)) {
+        // Like a normal click on an embed link with the grid up: when full, it replaces stream 1.
+        if (list.length >= MAX_STREAMS) { const old = list.shift(); if (focusKey === old) focusKey = null; }
+        list.unshift(k);
+        audioKey = k; // it's what was asked for, so it's what you hear
+      } else if (list[0] !== k) {
+        list.splice(list.indexOf(k), 1);
+        list.unshift(k);
+      }
+      persist();
+    } else if (!k && list[0] !== CURRENT) {
+      history.replaceState(null, '', location.pathname + location.search + '#' + list[0]);
+      siteReroute();
+    }
+  }
   connectFeed();
   render();
 
@@ -1537,7 +1580,7 @@
       const a = location.ancestorOrigins;
       if (a && a.length) return [...a].find((o) => /^https:\/\/(www\.)?destiny\.gg$/.test(o)) || null;
     } catch { /* fall through */ }
-    const m = document.referrer.match(/^https:\/\/(www\.)?destiny\.gg/);
+    const m = document.referrer.match(/^https:\/\/(www\.)?destiny\.gg(?=[/?#]|$)/);
     return m ? m[0] : null;
   }
 

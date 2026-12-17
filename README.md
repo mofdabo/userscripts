@@ -19,11 +19,12 @@ The script runs on `destiny.gg/bigscreen` and inside the YouTube, Twitch and Kic
 - The buttons sit in a row under the stream title at every window size (in portrait or narrow windows the site would otherwise stack them beside the title).
 - A stream can only be in the grid once, however its name is capitalised, including the stream that was already on screen when Destiny is live or hosting someone.
 - **Add Stream** (in that row, after the site's own buttons) opens a box where you can:
-  - paste a Twitch, Kick, YouTube, Rumble or Vimeo link, or type `twitch/xqc`, `kick/destiny`, `youtube/VIDEO_ID`;
+  - paste a Twitch, Kick, YouTube, Rumble or Vimeo link, or type `twitch/xqc`, `kick/destiny`, `youtube/VIDEO_ID` (for Rumble, use the video's Embed link from its Share menu: the page link's ID isn't the player's);
   - pick from **Destiny is live** and **Chat is watching**, with thumbnails, titles and watcher counts.
   - The `2/4` count shows how full the grid is. Problems (bad link, duplicate, full grid, a stream banned on bigscreen) are explained in the box.
 - **Picture in Picture** switches layout: stream 1 fills the player and the others float as small windows up its right side. Click again for the grid.
 - **Exit Grid** goes back to one stream: the enlarged one, or the one you were listening to.
+- Opening bigscreen from a stream link (for example `destiny.gg/bigscreen#kick/destiny`) while you have a saved grid puts that stream in slot 1 with the sound on; if the grid is full it replaces stream 1. With nothing to pair a stream with (Destiny offline and no stream picked), Add Stream or Shift+click just plays it in the site's normal player.
 - Grid layouts: two side by side, three as one big plus two stacked, four as a 2×2 grid. Your streams, layout, sound choice, enlarged stream and volume are remembered across reloads.
 - **Drag** a stream's tab onto another stream to swap their places. Dropping on stream 1 (or the big stream in Picture in Picture) makes it the main one.
 - Small streams that aren't the one you hear are limited to 480p to save bandwidth and CPU; the stream you hear, and big tiles, keep full quality. A player whose quality you set by hand is left alone.
@@ -56,7 +57,7 @@ With the grid up (and the page focused, not chat or a player):
 | --- | --- |
 | `1`–`4` | Listen to that stream |
 | `F` | Enlarge the stream you hear (again to shrink); in Picture in Picture, make it the big one |
-| `Esc` | Close the Add Stream box, or exit the grid |
+| `Esc` | Close the Add Stream box; with the box closed, press it twice to exit the grid (once only warns, so a stray Esc doesn't lose your streams) |
 
 ## YouTube and Twitch controls
 
@@ -74,7 +75,7 @@ Kick keeps its own player, or kickstiny if you have it installed. There the scri
 
 ## Works with the site
 
-- **Cinema Mode** (theater) works, with or without a grid. The site hides its button row there, so stream 1's bar gains **+** (Add Stream), **⧉** (Picture in Picture) and **□** (Exit Grid). The site also hides that row when the player is short, for example a page zoomed to 200% in a laptop-sized window; the same buttons appear then. Shift+click and `Esc` work too. Switching Cinema Mode on and off puts every stream back exactly where it was, in the grid and in Picture in Picture.
+- **Cinema Mode** (theater) works, with or without a grid. The site hides its button row there, so stream 1's bar gains **+** (Add Stream), **⧉** (Picture in Picture) and **□** (Exit Grid). The site also hides that row when the player is short, for example a page zoomed to 200% in a laptop-sized window; the same buttons appear then. Shift+click and `Esc` (twice) work too. Switching Cinema Mode on and off puts every stream back exactly where it was, in the grid and in Picture in Picture.
 - **Browser zoom** from 50% to 200% is checked: nothing scrolls sideways, the bars and the in-player YouTube controls fit their streams, and the Picture in Picture windows stay inside the player.
 - The site's own title, badges, Close Embed, banned-embed rules and narrow/phone layouts keep working. The grid lives in a shadow root so the site's code and CSS never collide with it.
 
@@ -89,9 +90,10 @@ Players are other sites' iframes.
 
 Besides the players themselves, the script connects only to:
 - `wss://live.destiny.gg`: the same public feed the bigscreen page reads, for what chat is watching, Destiny's live platforms and banned embeds;
-- YouTube's public oEmbed endpoint: for video titles.
+- YouTube's public oEmbed endpoint: for video titles;
+- Google Fonts (`fonts.googleapis.com` and `fonts.gstatic.com`): for the JetBrains Mono and Inter typefaces the controls use, on destiny.gg and inside the YouTube, Twitch and Kick players.
 
-Settings are kept in your browser's `localStorage`. There are no accounts and no other servers.
+Settings are kept in your browser's `localStorage` (per-stream volumes for the 30 most recently adjusted streams). There are no accounts and no other servers.
 
 ## Development
 
