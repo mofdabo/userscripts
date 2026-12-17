@@ -46,7 +46,7 @@ Every stream has a small pull-down tab hanging from the **middle of its top edge
 | **+** / **⧉** / **□** | Add a stream / Picture in Picture / exit the grid. On stream 1's bar only, and only when the site hides its button row (Cinema Mode, or a short player such as a zoomed-in page). |
 | **✕** | Remove the stream. Dropping to one hands back to the site's normal player. **Undo** on the message that appears puts it back. |
 
-The bar shows as much as fits its stream: on smaller tiles (or with a long YouTube title, or a zoomed-in page) it drops the platform name, then the button text (hovering still says what each does), then the channel name, and on the very smallest tiles Enlarge, Main and Remove (F, dragging the tab, and Exit still cover those). In Picture in Picture the main stream's tab and bar sit in the space left of the small windows; when that space is too narrow, the bar opens over the windows while it's up.
+The bar shows as much as fits its stream: on smaller tiles (or with a long YouTube title, or a zoomed-in page) it drops the platform name, then the button text (hovering still says what each does), then the channel name, and on the very smallest tiles Enlarge, Main and Remove (F, dragging the tab, and Exit still cover those). In Picture in Picture a small window's bar lines up with the window's right edge and opens leftwards over the big stream, so it keeps its labels and tooltips and doesn't cover the small picture. The main stream's tab and bar sit in the space left of the small windows; when that space is too narrow, the bar opens over the windows while it's up.
 
 Status:
 - **Offline** appears on the tab when a channel isn't live (Twitch and Linkers players report this themselves).

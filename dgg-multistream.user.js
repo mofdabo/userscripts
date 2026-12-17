@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DGG Bigscreen Multi-Stream
 // @namespace    dgg-multistream
-// @version      1.5.0
+// @version      1.5.1
 // @description  Watch several embeds at once on destiny.gg/bigscreen. Shift+click embed links, or use Add Stream, to add streams to a grid.
 // @match        https://www.destiny.gg/bigscreen*
 // @match        https://destiny.gg/bigscreen*
@@ -485,11 +485,24 @@
   .dggm-grid--pip > .dggm-tile { position: absolute; }
   .dggm-grid--pip > .dggm-tile--main { inset: 0; }
   .dggm-grid--pip > .dggm-tile--main .dggm-bar { z-index: 6; } /* above the small windows if it has to overlap them */
-  .dggm-tile--pip { z-index: 4; border-radius: .5rem; overflow: hidden;
+  /* Small windows round their corners on the player itself rather than clipping the window, so the
+     window's controls bar and tooltip can open wider than the window (over the big stream). */
+  .dggm-tile--pip { z-index: 4; border-radius: .5rem;
     box-shadow: 0 8px 24px rgba(0, 0, 0, .55), 0 0 0 1px var(--dggm-border);
     transition: top 200ms var(--dggm-ease), left 200ms var(--dggm-ease), width 200ms var(--dggm-ease), height 200ms var(--dggm-ease); }
   .dggm-tile { position: relative; min-width: 0; min-height: 0; background: #000; }
   .dggm-tile > iframe { width: 100%; height: 100%; border: 0; display: block; }
+  .dggm-tile--pip > iframe, .dggm-tile--pip > .dggm-loading, .dggm-tile--pip > .dggm-status,
+  .dggm-tile--pip::before, .dggm-tile--pip::after { border-radius: inherit; }
+  /* The window you're using comes in front of the others (its tooltip may reach over the next one). */
+  .dggm-tile--pip:has(.dggm-handle:hover), .dggm-tile--pip:has(.dggm-bar:hover), .dggm-tile--pip:has(.dggm-bar:focus-within),
+  .dggm-tile--pip.dggm-tile--peek { z-index: 5; }
+  /* A small window's bar lines up with the window's right edge and grows to the left, over the big
+     stream, so it keeps its labels and doesn't cover the small picture. It always reaches back under
+     the tab, so the pointer can move from the tab onto it without falling onto the player. */
+  .dggm-tile--pip .dggm-bar { left: auto; right: .25rem; transform: none;
+    min-width: calc(50% + 1.625rem); max-width: var(--dggm-pip-room, calc(100% - .5rem)); }
+  .dggm-tile--pip .dggm-bar::after { left: auto; right: 0; transform: none; }
   /* The stream you hear gets a thin light frame. Drawn above the player (an inset shadow on the
      tile itself would sit under the iframe and never show), and never catches the pointer. */
   .dggm-tile::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
@@ -1059,6 +1072,8 @@
       t.el.classList.remove('dggm-tile--main', 'dggm-tile--pip');
       for (const prop of ['left', 'top', 'width', 'height']) t.el.style[prop] = '';
       t.el.style.removeProperty('--dggm-occ');
+      t.el.style.removeProperty('--dggm-pip-room');
+      t.pipRoom = 0;
       t.el.style.removeProperty('--dggm-bar-occ');
       t.occ = 0;
     }
@@ -1085,6 +1100,9 @@
           return;
         }
         t.el.classList.add('dggm-tile--pip');
+        // Its bar can use the width from the player's left edge (plus a margin) to the window's right edge.
+        t.pipRoom = Math.round(Math.max(w - 8, Math.min(W - 2 * m - 8, 480)));
+        t.el.style.setProperty('--dggm-pip-room', `${t.pipRoom}px`);
         Object.assign(t.el.style, { left: `${Math.round(W - m - w)}px`, top: `${Math.round(H - bottom - h - (i - 1) * (h + gap))}px`, width: `${Math.round(w)}px`, height: `${Math.round(h)}px` });
       });
     } else if (focusIdx >= 0) {
@@ -1139,7 +1157,8 @@
       const tryFit = (occ) => {
         // occ: space on the right taken by picture-in-picture windows, which the bar keeps clear of.
         if (occ) t.el.style.setProperty('--dggm-bar-occ', `${occ}px`); else t.el.style.removeProperty('--dggm-bar-occ');
-        const room = t.el.clientWidth - occ - 8; // the bar keeps .25rem from each edge
+        // the bar keeps .25rem from each edge; a small window's bar may grow left over the big stream
+        const room = t.pipRoom || t.el.clientWidth - occ - 8;
         const fits = () => t.bar.scrollWidth <= room && right.scrollWidth <= right.clientWidth + 1;
         let step = 0;
         const apply = () => BAR_STEPS.forEach((c, i) => c && t.el.classList.toggle(c, i <= step));
