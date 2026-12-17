@@ -1118,7 +1118,12 @@ const barReport = () => page.evaluate(() => {
     bar.style.opacity = '1';
     const b = r(bar); const tb = r(t); const right = bar.querySelector('.dggm-bar__right');
     const out = { key: t.dataset.key, first: t.classList.contains('dggm-tile--first'),
-      inside: b.left >= tb.left - 1 && b.right <= tb.right + 1, overflow: right.scrollWidth > right.clientWidth + 1,
+      // a small window's bar may grow left over the big stream: it stays inside the player, ends at
+      // the window's right edge, and reaches back under the window's tab
+      inside: t.classList.contains('dggm-tile--pip')
+        ? b.left >= r(root.querySelector('.dggm-grid')).left - 1 && b.right <= tb.right + 1 && b.left <= r(t.querySelector('.dggm-handle')).left + 1
+        : b.left >= tb.left - 1 && b.right <= tb.right + 1,
+      overflow: right.scrollWidth > right.clientWidth + 1,
       // the main stream's bar keeps clear of the small windows when there's room beside them
       coveredBy: t.classList.contains('dggm-tile--main') && t.style.getPropertyValue('--dggm-bar-occ') ? wins.filter((w) => b.right > w.left && b.left < w.right && b.bottom > w.top && b.top < w.bottom).length : 0,
       grid: [...t.querySelectorAll('.dggm-btn-theater')].filter((x) => getComputedStyle(x).display !== 'none').map((x) => x.getAttribute('aria-label')) };
@@ -1205,6 +1210,28 @@ await test('Remove and Exit Grid offer Undo; the tab shows the stream number', a
   await toastShown('Grid closed');
   await page.locator('.dggm-toast__action').click();
   await until(async () => (await state()).list.join() === before.join() && (await state()).active, 'Undo brings the grid back');
+  await page.evaluate(() => window.dggMulti.clear());
+});
+
+await test('picture in picture: a small window\'s bar opens wide enough for its labels and tooltip, over the big stream', async () => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.evaluate(() => { window.dggMulti.add('kick/destiny'); window.dggMulti.add('youtube/dQw4w9WgXcQ'); });
+  await until(async () => (await state()).list.length >= 3, '3 streams');
+  if (!(await page.evaluate(() => !!window.dggMulti.root.querySelector('.dggm-grid--pip')))) await togglePip();
+  await sleep(700);
+  const k = (await state()).list[1];
+  const hb = await page.locator(`.dggm-tile[data-key="${k}"] .dggm-handle`).boundingBox();
+  await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+  const tile = await page.locator(`.dggm-tile[data-key="${k}"]`).boundingBox();
+  const bar = page.locator(`.dggm-tile[data-key="${k}"] .dggm-bar`);
+  const bb = await bar.boundingBox();
+  assert(Math.abs(bb.x + bb.width - (tile.x + tile.width - 4)) <= 2 && bb.x < hb.x, `bar ends at the window's right edge and reaches under its tab: ${JSON.stringify({ bb, tile, hb })}`);
+  await page.mouse.move(hb.x + hb.width / 2, bb.y + bb.height / 2, { steps: 3 });
+  eq(await bar.evaluate((b) => getComputedStyle(b).opacity), '1', 'bar stays open while the pointer moves from the tab onto it');
+  const labels = await bar.evaluate((b) => [...b.querySelectorAll('.dggm-btn-text')].filter((x) => getComputedStyle(x).display !== 'none' && x.offsetParent).map((x) => x.textContent));
+  assert(labels.includes('Listen') && labels.includes('Main'), `labels shown: ${labels}`);
+  await page.mouse.move(5, 5);
+  await togglePip();
   await page.evaluate(() => window.dggMulti.clear());
 });
 
