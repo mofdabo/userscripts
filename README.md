@@ -22,18 +22,20 @@ The script runs on `destiny.gg/bigscreen` and inside the YouTube, Twitch and Kic
 - **Add Stream** (in that row, after the site's own buttons) opens a box where you can:
   - paste a Twitch, Kick, YouTube, Rumble, Vimeo or Linkers (`linkers.ooo/user/<name>`) link, or type `twitch/xqc`, `kick/destiny`, `youtube/VIDEO_ID`, `linkers/<name>` (for Rumble, use the video's Embed link from its Share menu: the page link's ID isn't the player's);
   - pick from **Destiny is live** and **Chat is watching**, with thumbnails, titles and watcher counts.
+  - Arrow keys move between the field and the suggestions; Esc or ✕ closes the box.
   - The `2/4` count shows how full the grid is. Problems (bad link, duplicate, full grid, a stream banned on bigscreen) are explained in the box.
 - **Picture in Picture** switches layout: stream 1 fills the player and the others float as small windows up its right side. Click again for the grid.
-- **Exit Grid** goes back to one stream: the enlarged one, or the one you were listening to.
+- **Exit Grid** goes back to one stream: the enlarged one, or the one you were listening to. **Undo** on the message that appears brings the grid back.
 - Opening bigscreen from a stream link (for example `destiny.gg/bigscreen#kick/destiny`) while you have a saved grid puts that stream in slot 1 with the sound on; if the grid is full it replaces stream 1. With nothing to pair a stream with (Destiny offline and no stream picked), Add Stream or Shift+click just plays it in the site's normal player.
 - Grid layouts: two side by side, three as one big plus two stacked, four as a 2×2 grid. Your streams, layout, sound choice, enlarged stream and volume are remembered across reloads.
-- **Drag** a stream's tab onto another stream to swap their places. Dropping on stream 1 (or the big stream in Picture in Picture) makes it the main one.
+- While a stream loads, its tile shows its name and a spinner instead of a black box.
+- **Drag** a stream's tab onto another stream to swap their places (the stream under the pointer says "Swap places"). Dropping on stream 1 (or the big stream in Picture in Picture) makes it the main one.
 - Small streams that aren't the one you hear are limited to 480p to save bandwidth and CPU; the stream you hear, and big tiles, keep full quality. A player whose quality you set by hand is left alone.
 - Embed links in chat that are already in your grid get a blue outline; hovering any embed link says "Shift+click to add to your grid".
 
 ### Each stream's controls
 
-Every stream has a small pull-down tab hanging from the **middle of its top edge**. It shows 🔊 on the stream you hear and a dimmed 🔇 on the rest. Point at it to open that stream's bar just below it, along the top of the stream so it stays off the picture (it also shows for a few seconds when a stream is added). The corners are left alone for the players' own badges, like Twitch's LIVE. The tab is also what you drag to swap streams.
+Every stream has a small pull-down tab hanging from the **middle of its top edge**. It shows the stream's number (its key: press `2` to hear stream 2), with 🔊 on the stream you hear and a dimmed 🔇 on the rest; the stream you hear also has a thin light frame. Hovering the tab says what it does. Point at it to open that stream's bar just below it, along the top of the stream so it stays off the picture (it also shows for a few seconds when a stream is added). The corners are left alone for the players' own badges, like Twitch's LIVE. The tab is also what you drag to swap streams.
 
 | Control | What it does |
 | --- | --- |
@@ -42,7 +44,7 @@ Every stream has a small pull-down tab hanging from the **middle of its top edge
 | **Enlarge** / **Shrink** | Make this stream big with the others in a side strip, or go back to equal sizes. Hidden in Picture in Picture, where Main does this. |
 | **Main** | Make this stream slot 1 (the big one in Picture in Picture). The page title and badges ("Embedding …") follow it. |
 | **+** / **⧉** / **□** | Add a stream / Picture in Picture / exit the grid. On stream 1's bar only, and only when the site hides its button row (Cinema Mode, or a short player such as a zoomed-in page). |
-| **✕** | Remove the stream. Dropping to one hands back to the site's normal player. |
+| **✕** | Remove the stream. Dropping to one hands back to the site's normal player. **Undo** on the message that appears puts it back. |
 
 The bar shows as much as fits its stream: on smaller tiles (or with a long YouTube title, or a zoomed-in page) it drops the platform name, then the button text (hovering still says what each does), then the channel name, and on the very smallest tiles Enlarge, Main and Remove (F, dragging the tab, and Exit still cover those). In Picture in Picture the main stream's tab and bar sit in the space left of the small windows; when that space is too narrow, the bar opens over the windows while it's up.
 

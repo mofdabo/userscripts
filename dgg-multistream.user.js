@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DGG Bigscreen Multi-Stream
 // @namespace    dgg-multistream
-// @version      1.4.1
+// @version      1.5.0
 // @description  Watch several embeds at once on destiny.gg/bigscreen. Shift+click embed links, or use Add Stream, to add streams to a grid.
 // @match        https://www.destiny.gg/bigscreen*
 // @match        https://destiny.gg/bigscreen*
@@ -490,7 +490,22 @@
     transition: top 200ms var(--dggm-ease), left 200ms var(--dggm-ease), width 200ms var(--dggm-ease), height 200ms var(--dggm-ease); }
   .dggm-tile { position: relative; min-width: 0; min-height: 0; background: #000; }
   .dggm-tile > iframe { width: 100%; height: 100%; border: 0; display: block; }
-  .dggm-tile--audio { box-shadow: inset 0 0 0 1px var(--dggm-border); }
+  /* The stream you hear gets a thin light frame. Drawn above the player (an inset shadow on the
+     tile itself would sit under the iframe and never show), and never catches the pointer. */
+  .dggm-tile::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+    box-shadow: inset 0 0 0 2px transparent; transition: box-shadow 200ms var(--dggm-ease); }
+  .dggm-grid:not(.dggm-grid--pip) > .dggm-tile--audio::before,
+  .dggm-tile--pip.dggm-tile--audio::before { box-shadow: inset 0 0 0 2px rgba(237, 238, 240, .55); }
+
+  /* While a player loads: its name and a spinner, instead of a black box */
+  .dggm-loading { position: absolute; inset: 0; z-index: 1; display: none; flex-direction: column; align-items: center; justify-content: center;
+    gap: .625rem; pointer-events: none; background: #111113; color: var(--dggm-fg-subtle); font: 600 .81rem/1.25rem var(--dggm-sans); }
+  .dggm-tile--loading .dggm-loading { display: flex; }
+  .dggm-loading__name { max-width: calc(100% - 2rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font: 700 .88rem/1.25rem var(--dggm-mono); color: var(--dggm-fg); }
+  .dggm-spinner { width: 1.25rem; height: 1.25rem; border-radius: 999px; border: 2px solid var(--dggm-border);
+    border-top-color: var(--dggm-fg); animation: dggm-spin 800ms linear infinite; }
+  @keyframes dggm-spin { to { transform: rotate(360deg); } }
 
   /* Offline / blocked card in the middle of a tile */
   .dggm-status { position: absolute; inset: 0; z-index: 1; display: none; align-items: center; justify-content: center; pointer-events: none; }
@@ -522,7 +537,12 @@
     border-radius: 0 0 .5rem .5rem; color: var(--dggm-fg-subtle); opacity: .75; cursor: pointer;
     transition: opacity 200ms var(--dggm-ease);
   }
-  .dggm-handle svg { width: 14px; height: 14px; }
+  .dggm-handle svg { width: 14px; height: 14px; flex: none; }
+  /* The stream's number, which is also its key (press 2 to hear stream 2). Drawn by CSS so the
+     tab's text stays just "Offline" when it has a label. */
+  .dggm-handle { gap: .25rem; }
+  .dggm-handle::before { content: attr(data-slot); font: 700 .69rem/1 var(--dggm-mono); }
+  .dggm-tile--mini .dggm-handle::before { content: none; }
   /* The tab is also a drag handle: drop it on another stream to swap their places. */
   .dggm-handle { cursor: grab; touch-action: none; }
   .dggm-tile--dragging .dggm-handle { opacity: .35; }
@@ -531,8 +551,10 @@
   .dggm-grid--dragging .dggm-bar { opacity: 0 !important; pointer-events: none !important; }
   .dggm-drag-shield { position: absolute; inset: 0; z-index: 7; cursor: grabbing; touch-action: none; }
   .dggm-tile--dragging > iframe { opacity: .5; }
-  .dggm-tile--drop::after { content: ""; position: absolute; inset: 0; z-index: 5; pointer-events: none;
-    box-shadow: inset 0 0 0 3px var(--dggm-accent); background: rgba(0, 144, 255, .08); }
+  .dggm-tile--drop::after { content: "Swap places"; position: absolute; inset: 0; z-index: 5; pointer-events: none;
+    display: flex; align-items: center; justify-content: center; color: var(--dggm-fg); font: 600 .88rem/1.25rem var(--dggm-sans);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, .8);
+    box-shadow: inset 0 0 0 3px var(--dggm-accent); background: rgba(0, 30, 60, .6); }
   .dggm-tile--audio .dggm-handle { color: var(--dggm-fg); opacity: 1; }
   .dggm-handle:hover { opacity: 1; }
 
@@ -639,6 +661,15 @@
     overflow: auto; box-sizing: border-box; padding: .75rem; background: var(--dggm-surface); border: 1px solid var(--dggm-border);
     border-radius: .75rem; box-shadow: 0 16px 40px rgba(0, 0, 0, .5); color: var(--dggm-fg); font: 500 .88rem/1.25rem var(--dggm-sans); }
   .dggm-pop[hidden] { display: none; }
+  .dggm-pop:not([hidden]) { animation: dggm-open 200ms var(--dggm-ease); }
+  @keyframes dggm-open { from { opacity: 0; transform: scale(.97) translateY(-4px); } to { opacity: 1; transform: none; } }
+  .dggm-pop__head { display: flex; align-items: center; gap: .5rem; margin: -.25rem -.25rem .5rem .125rem; }
+  .dggm-pop__title { flex: 1; margin: 0; font: 600 .88rem/1.25rem var(--dggm-sans); color: var(--dggm-fg); }
+  .dggm-pop__slots { font: 700 .75rem/1.125rem var(--dggm-mono); color: #afb3ba; background: #212225; border-radius: 999px; padding: 0 .375rem; }
+  .dggm-pop__slots--full { color: var(--dggm-fg); background: var(--dggm-danger-dim); }
+  .dggm-pop__close { height: 2rem; border-radius: .5rem; color: var(--dggm-fg-subtle); }
+  .dggm-pop__close svg { width: 16px; height: 16px; }
+  .dggm-pop__close:hover { color: var(--dggm-fg); }
   .dggm-pop__form { display: flex; gap: .5rem; margin: 0; }
   .dggm-input { flex: 1; min-width: 0; height: 2.5rem; box-sizing: border-box; padding: 0 .75rem; background: #111113;
     border: 1px solid var(--dggm-border); border-radius: .625rem; color: var(--dggm-fg); font: 500 .88rem/1.25rem var(--dggm-sans); outline: none; }
@@ -651,6 +682,11 @@
   .dggm-sug { display: flex; align-items: center; gap: .625rem; width: 100%; padding: .375rem; border: 0; border-radius: .5rem;
     background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
   .dggm-sug:hover:not(:disabled), .dggm-sug:focus-visible { background: #212225; outline: none; }
+  .dggm-sug:focus-visible { box-shadow: inset 0 0 0 1px var(--dggm-border); }
+  .dggm-sug__add { flex: none; display: none; color: var(--dggm-fg); }
+  .dggm-sug__add svg { width: 16px; height: 16px; display: block; }
+  .dggm-sug:hover:not(:disabled) .dggm-sug__add, .dggm-sug:focus-visible .dggm-sug__add { display: block; }
+  .dggm-sug:hover:not(:disabled) .dggm-sug__side, .dggm-sug:focus-visible .dggm-sug__side { display: none; }
   .dggm-sug:disabled { cursor: default; opacity: .55; }
   .dggm-sug__thumb { flex: none; width: 4.5rem; aspect-ratio: 16 / 9; border-radius: .375rem; object-fit: cover; background: #212225; }
   .dggm-sug__body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -673,7 +709,24 @@
     padding: .25rem .5rem; border-radius: .375rem; pointer-events: none; white-space: nowrap;
     box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
     animation: dggm-toast 1.8s var(--dggm-ease, ease) forwards; }
-  @keyframes dggm-toast { 0% { opacity: 0; } 10%, 80% { opacity: 1; } 100% { opacity: 0; } }
+  @keyframes dggm-toast { 0% { opacity: 0; transform: translate(-50%, -4px); } 10%, 80% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; } }
+  /* A toast you can act on (Undo): it stays longer, takes the pointer, and holds still while hovered. */
+  .dggm-toast--action { display: flex; align-items: center; gap: .5rem; padding: .25rem .25rem .25rem .625rem;
+    pointer-events: auto; animation-duration: 6s; }
+  .dggm-toast--action:hover, .dggm-toast--action:focus-within { animation-play-state: paused; }
+  .dggm-toast__text { overflow: hidden; text-overflow: ellipsis; }
+  .dggm-toast__action { flex: none; border: 0; border-radius: .25rem; padding: 0 .5rem; height: 1.375rem; cursor: pointer;
+    background: #111113; color: #edeef0; font: inherit; }
+  .dggm-toast__action:hover { background: #2e3135; }
+  .dggm-toast__action:focus-visible { outline: 2px solid #0090ff; outline-offset: 1px; }
+
+  /* Less motion when the system asks for it */
+  @media (prefers-reduced-motion: reduce) {
+    .dggm-grid *, .dggm-grid *::before, .dggm-grid *::after, .dggm-pop, .dggm-pop * { transition: none !important; animation-duration: 1ms !important; }
+    .dggm-info__dot { animation: none !important; }
+    .dggm-spinner { animation: dggm-spin 1.6s linear infinite !important; }
+    .dggm-toast { animation: none !important; }
+  }
   `;
   const style = document.createElement('style');
   style.id = 'dggm-style';
@@ -729,14 +782,35 @@
     }, 800);
   }
 
-  function toast(msg) {
+  // `action`: an optional { label, run } button on the toast (Undo). Such a toast stays up longer,
+  // and while the pointer is on it.
+  function toast(msg, action = null) {
     document.querySelectorAll('.dggm-toast').forEach((x) => x.remove()); // one at a time
     const t = document.createElement('div');
     t.className = 'dggm-root dggm-toast';
     t.setAttribute('role', 'status');
-    t.textContent = msg;
+    if (!action) {
+      t.textContent = msg;
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), 1900);
+      return;
+    }
+    t.classList.add('dggm-toast--action');
+    const text = document.createElement('span');
+    text.className = 'dggm-toast__text';
+    text.textContent = msg;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'dggm-toast__action';
+    b.textContent = action.label;
+    b.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); t.remove(); action.run(); });
+    t.append(text, b);
+    // Gone once its fade-out ends (the fade pauses while hovered), or after a long while regardless.
+    t.addEventListener('animationend', () => t.remove());
+    // (With reduced motion there is no fade to end it, so it simply goes after a few seconds.)
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setTimeout(() => t.remove(), still ? 8000 : 30000);
     document.body.appendChild(t);
-    setTimeout(() => t.remove(), 1900);
   }
   // A readable name for messages: YouTube IDs mean nothing until the title has loaded.
   const shortName = (key) => {
@@ -790,6 +864,10 @@
     pop.setAttribute('aria-label', 'Add a stream');
     pop.hidden = true;
     pop.innerHTML = `
+      <div class="dggm-pop__head">
+        <p class="dggm-pop__title">Add a stream</p>
+        <span class="dggm-pop__slots"></span>
+      </div>
       <form class="dggm-pop__form">
         <input class="dggm-input" type="text" autocomplete="off" spellcheck="false"
           placeholder="Paste a Twitch, Kick or YouTube link" aria-label="Stream link or platform/name">
@@ -810,6 +888,29 @@
       pop.querySelector('.dggm-pop__error').textContent = err || '';
       if (!err) input.value = '';
     });
+    const close = iconBtn('x', 'Close (Esc)', () => { closePopover(); if (popAnchor && popAnchor.isConnected) popAnchor.focus(); });
+    close.classList.add('dggm-pop__close');
+    close.title = 'Close (Esc)';
+    pop.querySelector('.dggm-pop__head').append(close);
+    // Arrow keys move between the field and the suggestions.
+    pop.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+      const input = pop.querySelector('.dggm-input');
+      const items = [input, ...pop.querySelectorAll('.dggm-sug:not(:disabled)')];
+      const i = items.indexOf(pop.ownerDocument.activeElement);
+      if (i < 0 || items.length < 2) return;
+      ev.preventDefault();
+      items[(i + (ev.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+    });
+    // A preview image that fails to load leaves an empty frame, not a broken-image icon.
+    pop.addEventListener('error', (ev) => {
+      const img = ev.target;
+      if (!img.classList || !img.classList.contains('dggm-sug__thumb')) return;
+      brokenThumbs.add(img.getAttribute('src'));
+      const blank = document.createElement('span');
+      blank.className = 'dggm-sug__thumb';
+      img.replaceWith(blank);
+    }, true);
     pop.addEventListener('click', (ev) => {
       const b = ev.target.closest('.dggm-sug');
       if (!b || b.disabled) return;
@@ -818,18 +919,20 @@
     });
     document.body.appendChild(pop);
   }
+  const brokenThumbs = new Set(); // preview images that failed: drawn as empty frames from then on
   function sugItem(s) {
     const inGrid = list.includes(s.key);
     const full = !inGrid && list.length >= MAX_STREAMS;
     const side = inGrid ? 'In grid' : s.count ? `${compact(s.count)} watching` : s.viewers ? `${compact(s.viewers)} viewers` : '';
     return `<li><button type="button" class="dggm-sug" data-key="${esc(s.key)}" ${inGrid || full ? 'disabled' : ''}
         title="${esc(inGrid ? 'Already in your grid' : full ? 'Grid is full' : `Add ${s.name}`)}">
-      ${s.preview ? `<img class="dggm-sug__thumb" src="${esc(s.preview)}" alt="" loading="lazy">` : '<span class="dggm-sug__thumb"></span>'}
+      ${s.preview && !brokenThumbs.has(s.preview) ? `<img class="dggm-sug__thumb" src="${esc(s.preview)}" alt="" loading="lazy">` : '<span class="dggm-sug__thumb"></span>'}
       <span class="dggm-sug__body">
         <span class="dggm-sug__name">${s.live !== false ? '<span class="dggm-info__dot"></span>' : ''}<span>${esc(s.name)}</span></span>
         <span class="dggm-sug__title"><span class="dggm-sug__platform">${esc(s.platform)}</span>${s.title ? ' · ' + esc(s.title) : ''}</span>
       </span>
       ${side ? `<span class="dggm-sug__side">${esc(side)}</span>` : ''}
+      ${inGrid || full ? '' : `<span class="dggm-sug__add">${icon('plus', 16)}</span>`}
     </button></li>`;
   }
   function refreshPopover() {
@@ -841,6 +944,10 @@
     if (watching.length) html += `<p class="dggm-pop__label">Chat is watching</p><ul class="dggm-pop__list">${watching.map(sugItem).join('')}</ul>`;
     if (!html) html = `<p class="dggm-pop__note">${feed.ok ? 'Nothing being watched right now.' : 'Loading what chat is watching…'}</p>`;
     if (list.length >= MAX_STREAMS) html = `<p class="dggm-pop__note">Your grid is full (${MAX_STREAMS}/${MAX_STREAMS}). Remove a stream to add another.</p>` + html;
+    const slots = pop.querySelector('.dggm-pop__slots');
+    slots.textContent = `${list.length || 1}/${MAX_STREAMS}`;
+    slots.title = list.length ? `${list.length} of ${MAX_STREAMS} streams in your grid` : 'One stream playing';
+    slots.classList.toggle('dggm-pop__slots--full', list.length >= MAX_STREAMS);
     const sec = pop.querySelector('.dggm-pop__sections');
     if (sec.innerHTML !== html) sec.innerHTML = html;
   }
@@ -1113,7 +1220,15 @@
     handle.setAttribute('aria-hidden', 'true');
     handle.addEventListener('pointerdown', (ev) => startDrag(ev, key));
 
-    el.append(frame, status, handle, bar);
+    // Name and spinner until the player's page has loaded (the frame is black until then).
+    const loading = document.createElement('div');
+    loading.className = 'dggm-loading';
+    loading.innerHTML = '<span class="dggm-spinner"></span><span class="dggm-loading__name"></span>';
+    const doneLoading = () => el.classList.remove('dggm-tile--loading');
+    frame.addEventListener('load', () => setTimeout(doneLoading, 300));
+    setTimeout(doneLoading, 10000); // never leave it up if a player never reports loaded
+
+    el.append(frame, loading, status, handle, bar);
     // Show the bar briefly when a stream appears, so people see where its controls live.
     el.classList.add('dggm-tile--peek');
     setTimeout(() => el.classList.remove('dggm-tile--peek'), 3000);
@@ -1125,7 +1240,7 @@
     // in, a late YouTube title) can change what fits.
     new MutationObserver(scheduleSize).observe(bar, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden'] });
     frame.addEventListener('load', () => handshake(key));
-    if (src && !bannedReason(key)) frame.src = src;
+    if (src && !bannedReason(key)) { frame.src = src; el.classList.add('dggm-tile--loading'); }
     refreshTileInfo();
     refreshTileStatus(key);
     return t;
@@ -1136,6 +1251,7 @@
       const d = describe(key);
       const resolvable = key === CURRENT || resolveUrl(key);
       t.left.querySelector('.dggm-info__name-text').textContent = d.name;
+      t.el.querySelector('.dggm-loading__name').textContent = d.name;
       t.left.querySelector('.dggm-info__meta').textContent = resolvable ? d.meta : 'unsupported';
       t.left.title = d.full;
     }
@@ -1153,7 +1269,14 @@
     const name = describe(key).name;
     t.status.querySelector('.dggm-status__icon').innerHTML = kind === 'blocked' ? icon('ban', 18) : '';
     t.status.querySelector('.dggm-status__text').innerHTML = kind === 'blocked' ? `Blocked on bigscreen<small>${esc(detail)}</small>` : '';
-    t.handle.title = kind === 'offline' ? `${name} is offline` : '';
+    t.handle.title = kind === 'offline' ? `${name} is offline` : handleTip(key);
+  }
+  // What the tab does, shown on hover (it's the drag handle and the way to the controls).
+  function handleTip(key) {
+    const i = list.indexOf(key);
+    if (i < 0) return '';
+    const n = i + 1;
+    return `${key === audioKey ? `Stream ${n}: you're hearing this` : `Stream ${n}: press ${n} to hear it`} · drag onto another stream to swap`;
   }
   function refreshTileStatus(key) {
     const t = tiles.get(key);
@@ -1162,6 +1285,7 @@
     if (reason) {
       t.blocked = true;
       if (t.frame.getAttribute('src') && t.frame.getAttribute('src') !== 'about:blank') t.frame.src = 'about:blank';
+      t.el.classList.remove('dggm-tile--loading');
       setStatus(key, 'blocked', reason);
       return;
     }
@@ -1193,6 +1317,8 @@
       t.slider.value = String(vol);
       t.slider.style.setProperty('--v', `${vol}%`);
       t.handle.innerHTML = `${icon(hasAudio ? 'vol' : 'volX', 16)}<span class="dggm-handle__text">Offline</span>`;
+      t.handle.dataset.slot = String(i + 1);
+      if (t.statusKind !== 'offline') t.handle.title = handleTip(k);
       const focused = k === focusKey;
       t.focusBtn.setAttribute('aria-pressed', String(focused));
       if (focused) setLabelBtn(t.focusBtn, 'min', 'Shrink', 'Back to equal sizes (F)');
@@ -1427,14 +1553,42 @@
     restoreNative(keep);
   }
 
-  function removeStream(key) {
-    list = list.filter((k) => k !== key);
-    if (list.length <= 1) return exitGrid(list[0]);
-    persist();
-    render();
+  // Removing a stream or closing the grid throws away choices, so both offer Undo for a few seconds.
+  function offerUndo(msg) {
+    const before = { list: [...list], focusKey, audioKey };
+    return () => {
+      const after = JSON.stringify(list);
+      toast(msg, { label: 'Undo', run: () => {
+        if (JSON.stringify(list) !== after) { toast("Can't undo: the grid has changed since"); return; }
+        const wasActive = gridActive();
+        list = before.list;
+        focusKey = before.focusKey;
+        audioKey = before.audioKey;
+        persist();
+        if (!wasActive && list[0] !== CURRENT) {
+          // The site's title and badges follow stream 1 again; its player is re-blanked by our watcher.
+          history.replaceState(null, '', location.pathname + location.search + '#' + list[0]);
+          siteReroute();
+        }
+        render();
+      } });
+    };
   }
 
-  const clearGrid = () => exitGrid(focusKey || audioKey || list[0]);
+  function removeStream(key, quiet = false) {
+    if (!list.includes(key)) return;
+    const undo = quiet ? null : offerUndo(`Removed ${shortName(key)}`);
+    list = list.filter((k) => k !== key);
+    if (list.length <= 1) exitGrid(list[0]);
+    else { persist(); render(); }
+    if (undo) undo();
+  }
+
+  const clearGrid = () => {
+    const undo = gridActive() ? offerUndo('Grid closed') : null;
+    exitGrid(focusKey || audioKey || list[0]);
+    if (undo) undo();
+  };
 
   // Normal click on an embed link while the grid is showing: that embed replaces tile 1.
   window.addEventListener('hashchange', () => {

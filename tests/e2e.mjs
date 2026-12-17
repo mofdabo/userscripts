@@ -1192,6 +1192,22 @@ await test('Cinema Mode on and off puts every stream back exactly where it was (
   await togglePip(); // back to the grid
 });
 
+await test('Remove and Exit Grid offer Undo; the tab shows the stream number', async () => {
+  await page.evaluate(() => { window.dggMulti.add('kick/destiny'); window.dggMulti.add('youtube/dQw4w9WgXcQ'); });
+  await until(async () => (await state()).list.length === 3, '3 tiles');
+  const before = (await state()).list;
+  eq(await page.$$eval('.dggm-handle', (hs) => hs.map((h) => h.dataset.slot)), ['1', '2', '3'], 'tabs numbered like the 1-4 keys');
+  await page.evaluate((k) => window.dggMulti.remove(k), before[2]);
+  await toastShown('Removed');
+  await page.locator('.dggm-toast__action').click();
+  await until(async () => (await state()).list.join() === before.join(), 'Undo puts the stream back in its place');
+  await pageBtn('Exit Grid').click();
+  await toastShown('Grid closed');
+  await page.locator('.dggm-toast__action').click();
+  await until(async () => (await state()).list.join() === before.join() && (await state()).active, 'Undo brings the grid back');
+  await page.evaluate(() => window.dggMulti.clear());
+});
+
 await test('no script errors on the page', async () => {
   eq(pageErrors, [], 'page errors from the userscript');
 });
