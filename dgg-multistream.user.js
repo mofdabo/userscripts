@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DGG Bigscreen Multi-Stream
 // @namespace    dgg-multistream
-// @version      1.5.1
+// @version      1.6.0
 // @description  Watch several embeds at once on destiny.gg/bigscreen. Shift+click embed links, or use Add Stream, to add streams to a grid.
 // @match        https://www.destiny.gg/bigscreen*
 // @match        https://destiny.gg/bigscreen*
@@ -42,9 +42,16 @@
   if (list.length < 2) list = []; // a single saved stream is just the normal player
   try { localStorage.removeItem('dggMulti.mode'); } catch { /* old "Click to Add" setting, no longer used */ }
   let focusKey = load(FOCUS_KEY, null);
-  let layoutMode = load('dggMulti.layout', 'grid') === 'pip' ? 'pip' : 'grid'; // 'grid' or picture-in-picture
+  let layoutMode = load('dggMulti.layout', 'grid') === 'pip' ? 'pip' : 'grid'; // 'grid' or 'pip', the floating layout
   let audioKey = load(AUDIO_KEY, null); // the one stream that plays sound
   const volumes = load(VOLUME_KEY, {}) || {}; // key -> 0..100
+  // Floating layout: which corner each small window sits in, their size (share of the player's
+  // width, null = automatic) and whether they're hidden.
+  const CORNERS = ['tl', 'tr', 'bl', 'br'];
+  const savedPip = load('dggMulti.pip', null) || {};
+  const pipCorners = Object.fromEntries(Object.entries(savedPip.corners || {}).filter(([, c]) => CORNERS.includes(c)));
+  let pipSize = typeof savedPip.size === 'number' ? savedPip.size : null;
+  let pipHidden = savedPip.hidden === true;
   let nativeSaved = null; // native iframe src before we blanked it
 
   const persist = () => {
@@ -53,6 +60,7 @@
     save(AUDIO_KEY, audioKey === CURRENT ? null : audioKey);
     save(VOLUME_KEY, volumes);
     save('dggMulti.layout', layoutMode);
+    save('dggMulti.pip', { size: pipSize, hidden: pipHidden, corners: Object.fromEntries(list.filter((k) => pipCorners[k]).map((k) => [k, pipCorners[k]])) });
   };
 
   // ---------- embed key helpers ----------
@@ -236,7 +244,7 @@
       return;
     }
     // Sent even before the player says it's ready (it just ignores them then); re-sent on ready.
-    if (!retry) { t.player.guardUntil = Date.now() + 5000; t.player.retries = 0; }
+    if (!retry) { t.player.guardUntil = Date.now() + 5000; t.player.retries = 0; t.player.followedAt = 0; }
     if (t.player.kind === 'youtube') {
       post(t, { event: 'command', func: muted ? 'mute' : 'unMute', args: [] });
       post(t, { event: 'command', func: 'setVolume', args: [vol] });
@@ -254,7 +262,7 @@
   function applyQuality(key, force = false) {
     const t = tiles.get(key);
     if (!t || t.blocked) return;
-    const want = key !== audioKey && t.el.clientWidth > 0 && t.el.clientWidth < SMALL_TILE ? 'low' : 'none';
+    const want = key !== audioKey && !t.player.reported.popped && t.el.clientWidth > 0 && t.el.clientWidth < SMALL_TILE ? 'low' : 'none';
     if (t.player.cap === want && !force) return;
     t.player.cap = want;
     if (t.player.inFrame) postInFrame(t, { cap: want });
@@ -278,12 +286,15 @@
       if (!d || typeof d !== 'object') return;
       const p = t.player;
       const wasReady = p.ready;
+      if (d.dggm === 1 && d.key) { listenTo(Number(d.key) - 1); return; } // 1-4 pressed inside the player
+      const before = { ...p.reported };
       if (d.dggm === 1 && d.state) {
         // This script's copy inside the player: it takes commands and reports state.
         const first = !p.inFrame;
         p.inFrame = true;
         Object.assign(p.reported, d.state);
         if (p.kind === 'kick') p.ready = true;
+        if (before.popped !== p.reported.popped) applyQuality(key);
         if (first) { applyQuality(key, true); if (p.kind === 'kick') { applyAudio(key); updateTileState(); } }
       } else if (p.kind === 'youtube') {
         p.ready = true;
@@ -311,7 +322,23 @@
       // command while starting up). Outside that window, the player's own controls are left alone.
       const wrongMute = 'muted' in p.reported && p.reported.muted !== (key !== audioKey);
       const wrongVolume = key === audioKey && 'volume' in p.reported && Math.abs(p.reported.volume - (volumes[key] ?? 100)) > 1;
-      if (hasAudioApi(p) && p.ready && Date.now() < (p.guardUntil || 0) && (wrongMute || wrongVolume) && !p.correcting && (p.retries || 0) < 3) {
+      const now = Date.now();
+      if (!wrongMute && !wrongVolume && 'muted' in p.reported && !p.followedAt) p.followedAt = now;
+      // Once it has followed for a moment, any later change is the viewer using the player's own
+      // controls. (A player that is still starting up may change its sound by itself.)
+      const settled = now >= (p.guardUntil || 0) || (p.followedAt && now - p.followedAt > 1000);
+      if (settled && (p.ready || p.inFrame) && now - t.madeAt > 6000 && hasAudioApi(p)) {
+        const vol = p.reported.volume;
+        if (key !== audioKey && before.muted === true && p.reported.muted === false) {
+          // Unmuted in the player: that's the stream they want to hear, so the other one goes quiet.
+          if (vol > 0) volumes[key] = vol;
+          setAudio(key);
+        } else if (key === audioKey && !p.reported.muted && vol > 0 && before.volume !== vol && wrongVolume) {
+          rememberVolume(key, vol);
+        }
+        return;
+      }
+      if (hasAudioApi(p) && p.ready && now < (p.guardUntil || 0) && (wrongMute || wrongVolume) && !p.correcting && (p.retries || 0) < 3) {
         p.correcting = true;
         p.retries = (p.retries || 0) + 1;
         setTimeout(() => { p.correcting = false; applyAudio(key, true); }, 300);
@@ -415,13 +442,13 @@
       .catch(() => ytInfo.set(id, null));
   }
 
-  // What to show for a stream: a name (bold), a secondary line, and a full description.
+  // What to show for a stream: a name and a full description.
   function describe(key) {
     if (key === CURRENT) {
       const badges = [...document.querySelectorAll('#control-badges .badge__text')].map((b) => b.textContent.trim());
       const title = document.getElementById('control-title')?.textContent.trim();
       const name = badges[badges.length - 1] || 'Current stream';
-      return { name, meta: badges.length > 2 ? badges[1] : '', full: title || name };
+      return { name, full: title || name };
     }
     const [p, rest] = splitKey(key);
     const md = feedItem(key);
@@ -431,12 +458,12 @@
       if (!md && yt === undefined) lookupYouTube(rest);
       const title = (md && md.title) || (yt && yt !== 'pending' && yt.title) || rest;
       const channel = (md && md.displayName) || (yt && yt !== 'pending' && yt.author) || 'YouTube';
-      return { name: title, meta: channel, full: `${title} · ${channel}` };
+      return { name: title, full: `${title} · ${channel}` };
     }
     const base = p.endsWith('-vod') ? rest.split('/')[0] : rest;
     const name = (md && md.displayName) || base;
     const title = (md && md.title) || (p === 'linkers' && (linkersInfo.get(key) || {}).title) || '';
-    return { name, meta: platform, full: title ? `${name} · ${title}` : `${name} · ${platform}` };
+    return { name, full: title ? `${name} · ${title}` : `${name} · ${platform}` };
   }
 
   // ---------- icons (Lucide, same set the site and kickstiny use) ----------
@@ -450,7 +477,9 @@
     max: '<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>',
     min: '<path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/>',
     pip: '<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>',
-    main: '<path d="M7 17V7h10"/><path d="M17 17 7 7"/>',
+    hide: '<path d="M5 12h14"/>',
+    full: '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+    unfull: '<path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/>',
     ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
   };
   const icon = (name, size = 20, stroke = 2.5) =>
@@ -480,7 +509,7 @@
 
   .dggm-grid-host { position: absolute; inset: 0; z-index: 5; }
   .dggm-grid { position: absolute; inset: 0; display: grid; gap: 2px; background: #111113; }
-  /* Picture in picture: stream 1 fills the player, the others float as small windows. */
+  /* Floating layout: stream 1 fills the player, the others float as small windows. */
   .dggm-grid--pip { display: block; }
   .dggm-grid--pip > .dggm-tile { position: absolute; }
   .dggm-grid--pip > .dggm-tile--main { inset: 0; }
@@ -495,14 +524,40 @@
   .dggm-tile--pip > iframe, .dggm-tile--pip > .dggm-loading, .dggm-tile--pip > .dggm-status,
   .dggm-tile--pip::before, .dggm-tile--pip::after { border-radius: inherit; }
   /* The window you're using comes in front of the others (its tooltip may reach over the next one). */
-  .dggm-tile--pip:has(.dggm-handle:hover), .dggm-tile--pip:has(.dggm-bar:hover), .dggm-tile--pip:has(.dggm-bar:focus-within),
-  .dggm-tile--pip.dggm-tile--peek { z-index: 5; }
+  .dggm-tile--pip.dggm-tile--open, .dggm-tile--pip:has(:focus-visible), .dggm-tile--pip.dggm-tile--peek { z-index: 5; }
   /* A small window's bar lines up with the window's right edge and grows to the left, over the big
      stream, so it keeps its labels and doesn't cover the small picture. It always reaches back under
      the tab, so the pointer can move from the tab onto it without falling onto the player. */
   .dggm-tile--pip .dggm-bar { left: auto; right: .25rem; transform: none;
     min-width: calc(50% + 1.625rem); max-width: var(--dggm-pip-room, calc(100% - .5rem)); }
   .dggm-tile--pip .dggm-bar::after { left: auto; right: 0; transform: none; }
+  .dggm-tile--pip[data-corner$="l"] .dggm-bar { left: .25rem; right: auto; }
+  .dggm-tile--pip[data-corner$="l"] .dggm-bar::after { left: 0; right: auto; }
+  /* Resize grip, on the window corner that points at the middle of the player */
+  .dggm-grip { display: none; position: absolute; z-index: 2; width: 1.5rem; height: 1.5rem; opacity: .55; touch-action: none; }
+  .dggm-tile--pip .dggm-grip { display: block; }
+  .dggm-grip::before { content: ""; position: absolute; inset: .375rem; border: 0 solid var(--dggm-fg); filter: drop-shadow(0 0 1px #000); }
+  .dggm-grip:hover { opacity: 1; }
+  [data-corner="br"] > .dggm-grip { top: 0; left: 0; cursor: nwse-resize; }
+  [data-corner="br"] > .dggm-grip::before { border-width: 2px 0 0 2px; }
+  [data-corner="bl"] > .dggm-grip { top: 0; right: 0; cursor: nesw-resize; }
+  [data-corner="bl"] > .dggm-grip::before { border-width: 2px 2px 0 0; }
+  [data-corner="tr"] > .dggm-grip { bottom: 0; left: 0; cursor: nesw-resize; }
+  [data-corner="tr"] > .dggm-grip::before { border-width: 0 0 2px 2px; }
+  [data-corner="tl"] > .dggm-grip { bottom: 0; right: 0; cursor: nwse-resize; }
+  [data-corner="tl"] > .dggm-grip::before { border-width: 0 2px 2px 0; }
+  .dggm-grid--resizing > .dggm-tile { transition: none; }
+  /* Hidden small windows keep playing; one small button brings them back. */
+  .dggm-grid--hidden > .dggm-tile--pip { visibility: hidden; pointer-events: none; }
+  .dggm-unhide { display: none; position: absolute; right: .75rem; bottom: 4.5rem; z-index: 5; align-items: center; gap: .375rem; height: 2rem; padding: 0 .625rem;
+    background: var(--dggm-surface); color: var(--dggm-fg); border: 1px solid var(--dggm-border); border-radius: .5rem; opacity: .75;
+    font: 700 .75rem/1 var(--dggm-mono); cursor: pointer; }
+  .dggm-unhide:hover, .dggm-unhide:focus-visible { opacity: 1; }
+  .dggm-grid--hidden > .dggm-unhide { display: inline-flex; }
+  /* Corners a dragged small window can go to */
+  .dggm-corner { position: absolute; z-index: 6; box-sizing: border-box; pointer-events: none; border: 2px dashed rgba(237, 238, 240, .6);
+    border-radius: .5rem; background: rgba(17, 17, 19, .35); }
+  .dggm-corner--on { border: 2px solid var(--dggm-accent); background: rgba(0, 30, 60, .6); }
   /* The stream you hear gets a thin light frame. Drawn above the player (an inset shadow on the
      tile itself would sit under the iframe and never show), and never catches the pointer. */
   .dggm-tile::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
@@ -535,17 +590,16 @@
   .dggm-status__text { min-width: 0; }
   .dggm-status__text small { display: block; color: var(--dggm-fg-subtle); font-weight: 500; font-size: .81rem;
     overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .dggm-tile--offline .dggm-info__dot, .dggm-tile--blocked .dggm-info__dot { animation: none; background-color: var(--dggm-fg-subtle); }
 
   /* Top tab: a small pull-down handle hanging from the middle of the tile's top edge. Always
      visible; shows whether this stream has the sound, and is where the controls open from. Top
      centre keeps it off the picture and away from the corners, where players put their own badges
-     (Twitch LIVE, Kick's HD link). The players are cross-origin iframes, so the page never learns
-     the pointer is over a tile (:hover on the tile doesn't fire); the tab catches the pointer
-     instead, and only it blocks the player underneath. */
+     (Twitch LIVE, Kick's HD link). Only the tab and the bar open the controls, never :hover on the
+     tile: browsers do report that through the player's iframe, and the bar would then stay over
+     the picture for as long as the pointer rests anywhere on the stream. */
   .dggm-handle {
     position: absolute; top: 0; left: calc((100% - var(--dggm-occ, 0px)) / 2); transform: translateX(-50%); z-index: 2; box-sizing: border-box;
-    width: 2.75rem; height: 1.5rem; display: flex; align-items: center; justify-content: center;
+    width: 2.75rem; height: 1.5rem; padding: 0; margin: 0; display: flex; align-items: center; justify-content: center;
     background-color: var(--dggm-surface); border: 1px solid var(--dggm-border); border-top: 0;
     border-radius: 0 0 .5rem .5rem; color: var(--dggm-fg-subtle); opacity: .75; cursor: pointer;
     transition: opacity 200ms var(--dggm-ease);
@@ -569,18 +623,19 @@
     text-shadow: 0 1px 3px rgba(0, 0, 0, .8);
     box-shadow: inset 0 0 0 3px var(--dggm-accent); background: rgba(0, 30, 60, .6); }
   .dggm-tile--audio .dggm-handle { color: var(--dggm-fg); opacity: 1; }
-  .dggm-handle:hover { opacity: 1; }
+  .dggm-handle:hover, .dggm-handle:focus-visible { opacity: 1; }
+  .dggm-handle:focus-visible { outline: 2px solid var(--dggm-fg); outline-offset: -2px; }
 
   /* kickstiny .controls-bar, opening from the tab */
   .dggm-bar {
-    position: absolute; top: calc(1.5rem - 1px); left: calc((100% - var(--dggm-bar-occ, 0px)) / 2); transform: translateX(-50%); z-index: 3; max-width: calc(100% - var(--dggm-bar-occ, 0px) - .5rem); box-sizing: border-box;
+    position: absolute; top: calc(1.5rem - 1px); left: calc((100% - var(--dggm-bar-shift, 0px)) / 2); transform: translateX(-50%); z-index: 3; max-width: calc(100% - var(--dggm-bar-occ, 0px) - .5rem); box-sizing: border-box;
     display: flex; align-items: center; justify-content: space-between; gap: .25rem;
     background-color: var(--dggm-surface); border: 1px solid var(--dggm-border);
     border-radius: .5rem; padding: .25rem; color: var(--dggm-fg); font: 600 .88rem/1.25rem var(--dggm-sans);
     opacity: 0; pointer-events: none; transition: opacity 200ms var(--dggm-ease);
   }
-  .dggm-tile:has(.dggm-handle:hover) .dggm-bar, .dggm-bar:hover, .dggm-bar:focus-within,
-  .dggm-tile:hover .dggm-bar, .dggm-tile--peek .dggm-bar { opacity: 1; pointer-events: auto; }
+  .dggm-tile--open .dggm-bar, .dggm-tile--peek .dggm-bar, .dggm-bar:has(:focus-visible),
+  .dggm-handle:focus-visible ~ .dggm-bar { opacity: 1; pointer-events: auto; }
   .dggm-bar__left, .dggm-bar__right { display: flex; align-items: center; gap: .25rem; min-width: 0; }
   .dggm-bar__left { padding-inline: .5rem .25rem; }
   .dggm-bar__sep { align-self: stretch; width: 1px; margin: .25rem .125rem; background-color: var(--dggm-border); flex: none; }
@@ -590,7 +645,6 @@
   .dggm-info__name { font: 700 .88rem/1.25rem var(--dggm-mono); display: flex; align-items: center; gap: .25rem; min-width: 0; }
   .dggm-info__name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 24ch; }
   .dggm-info__dot { flex: none; width: .5rem; height: .5rem; border-radius: 999px; background-color: var(--dggm-danger); animation: dggm-pulse 5s ease-in-out infinite; }
-  .dggm-info__meta { font: 400 .88rem/1.25rem var(--dggm-mono); color: var(--dggm-fg-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 16ch; }
   @keyframes dggm-pulse { 0%, 100% { background-color: var(--dggm-danger-dim); } 50% { background-color: var(--dggm-danger); } }
 
   /* libstiny .button--tertiary.button--icon-only, with the toolbar hover steps */
@@ -602,22 +656,14 @@
   .dggm-icon-btn:hover { background-color: var(--dggm-hover); }
   .dggm-icon-btn:active { background-color: var(--dggm-pressed); }
   .dggm-icon-btn:focus-visible { outline: 2px solid var(--dggm-fg); outline-offset: -2px; }
-  /* labelled variant: libstiny .button--tertiary.button--small (icon + text) */
-  .dggm-icon-btn--label { aspect-ratio: auto; height: 2rem; padding: 0 .75rem 0 .5rem; gap: .375rem;
-    border-radius: .5rem; font: 600 .88rem/1.25rem var(--dggm-sans); white-space: nowrap; }
-  .dggm-icon-btn--label svg { width: 16px; height: 16px; flex: none; }
-  .dggm-icon-btn--label[aria-pressed="true"] { background-color: var(--dggm-pressed); color: var(--dggm-fg); }
-  .dggm-icon-btn--label.dggm-btn-audio[aria-pressed="true"] { cursor: default; }
-  .dggm-icon-btn--remove { height: 2rem; border-radius: .5rem; color: var(--dggm-fg-subtle); }
-  .dggm-icon-btn--remove svg { width: 16px; height: 16px; }
+  .dggm-bar .dggm-icon-btn { height: 2rem; border-radius: .5rem; }
+  .dggm-bar .dggm-icon-btn svg { width: 16px; height: 16px; }
+  .dggm-icon-btn[hidden], .dggm-slider[hidden] { display: none; }
+  .dggm-icon-btn--remove { color: var(--dggm-fg-subtle); }
   .dggm-icon-btn--remove:hover { color: var(--dggm-danger); }
-  .dggm-btn-main[hidden], .dggm-btn-focus[hidden], .dggm-slider[hidden] { display: none; }
-  /* Add / PiP / Exit on stream 1's bar, only while the site hides its button row (Cinema Mode, short player) */
-  .dggm-btn-theater { display: none; height: 2rem; border-radius: .5rem; }
-  .dggm-btn-theater svg { width: 16px; height: 16px; }
-  :host(.dggm-theater) .dggm-btn-theater { display: inline-flex; }
-  /* Grid-wide buttons live on stream 1's bar only, so every bar isn't crowded with them. */
-  :host(.dggm-theater) .dggm-tile:not(.dggm-tile--first) .dggm-btn-theater { display: none; }
+  /* Add / layout / fullscreen / exit on stream 1's bar, only while the site hides its button row (Cinema Mode, short player) */
+  .dggm-bar .dggm-btn-theater { display: none; }
+  :host(.dggm-theater) .dggm-tile--first .dggm-btn-theater:not([hidden]) { display: inline-flex; }
   .dggm-btn-theater[aria-pressed="true"] { background-color: var(--dggm-pressed); color: var(--dggm-fg); }
 
   /* kickstiny .slider (volume) */
@@ -650,20 +696,11 @@
     #stream-controls { flex-direction: column !important; justify-content: center; }
     #control-buttons { flex-direction: row !important; align-self: flex-start !important; }
   }
-  /* smaller tiles: drop the platform, then button text (tooltips still explain), then the name */
-  .dggm-tile--compact .dggm-info__meta { display: none; }
-  .dggm-tile--narrow .dggm-btn-text { display: none; }
-  .dggm-tile--narrow .dggm-icon-btn--label { padding: 0; aspect-ratio: 1 / 1; justify-content: center; }
-  .dggm-tile--narrow .dggm-slider { width: 3.5rem; }
-  .dggm-tile--tiny .dggm-bar__left, .dggm-tile--tiny .dggm-bar__sep { display: none; }
-  .dggm-tile--tiny .dggm-bar { justify-content: flex-end; }
-  .dggm-tile--tiny .dggm-slider { display: none; }
-  /* Smallest tiles: Enlarge, Main and Remove go (F enlarges, drag the tab to swap, Exit leaves). */
-  .dggm-tile--mini .dggm-btn-focus, .dggm-tile--mini .dggm-btn-main, .dggm-tile--mini .dggm-icon-btn--remove { display: none; }
+  /* smaller tiles: drop the name and volume, then (smallest) Enlarge, Hide and Remove */
+  .dggm-tile--tiny .dggm-bar__left, .dggm-tile--tiny .dggm-bar__sep, .dggm-tile--tiny .dggm-slider { display: none; }
+  .dggm-tile--mini .dggm-btn-focus, .dggm-tile--mini .dggm-btn-hide, .dggm-tile--mini .dggm-icon-btn--remove { display: none; }
 
   /* page controls live in the site's own #control-buttons row and use its button classes */
-  .dggm-page-btn .dggm-count { font: 700 .75rem/1.125rem var(--dggm-mono); color: #afb3ba; background: #212225;
-    border-radius: 999px; padding: 0 .375rem; margin-left: .125rem; }
   .dggm-page-btn[aria-expanded="true"], .dggm-page-btn[aria-pressed="true"] { background-color: #212225; }
   .dggm-page-btn[aria-pressed="true"] { box-shadow: 0 0 0 1px #edeef0; }
   .dggm-floating { position: absolute; top: .5rem; right: .5rem; z-index: 6; display: flex; gap: .25rem;
@@ -676,13 +713,6 @@
   .dggm-pop[hidden] { display: none; }
   .dggm-pop:not([hidden]) { animation: dggm-open 200ms var(--dggm-ease); }
   @keyframes dggm-open { from { opacity: 0; transform: scale(.97) translateY(-4px); } to { opacity: 1; transform: none; } }
-  .dggm-pop__head { display: flex; align-items: center; gap: .5rem; margin: -.25rem -.25rem .5rem .125rem; }
-  .dggm-pop__title { flex: 1; margin: 0; font: 600 .88rem/1.25rem var(--dggm-sans); color: var(--dggm-fg); }
-  .dggm-pop__slots { font: 700 .75rem/1.125rem var(--dggm-mono); color: #afb3ba; background: #212225; border-radius: 999px; padding: 0 .375rem; }
-  .dggm-pop__slots--full { color: var(--dggm-fg); background: var(--dggm-danger-dim); }
-  .dggm-pop__close { height: 2rem; border-radius: .5rem; color: var(--dggm-fg-subtle); }
-  .dggm-pop__close svg { width: 16px; height: 16px; }
-  .dggm-pop__close:hover { color: var(--dggm-fg); }
   .dggm-pop__form { display: flex; gap: .5rem; margin: 0; }
   .dggm-input { flex: 1; min-width: 0; height: 2.5rem; box-sizing: border-box; padding: 0 .75rem; background: #111113;
     border: 1px solid var(--dggm-border); border-radius: .625rem; color: var(--dggm-fg); font: 500 .88rem/1.25rem var(--dggm-sans); outline: none; }
@@ -758,7 +788,7 @@
   let gridHost = null; // light-DOM element in #embed holding the grid's shadow root
   let grid = null;
   let pageControls = null;
-  const tiles = new Map(); // key -> { el, frame, audioBtn, slider, focusBtn, mainBtn, handle, player, status }
+  const tiles = new Map(); // key -> { el, frame, bar, slider, focusBtn, hideBtn, handle, player, status }
 
   const gridActive = () => list.length >= 2;
 
@@ -797,6 +827,9 @@
 
   // `action`: an optional { label, run } button on the toast (Undo). Such a toast stays up longer,
   // and while the pointer is on it.
+  // While the grid is fullscreen only what's inside the player box is visible.
+  const gridFullscreen = () => !!document.fullscreenElement && document.fullscreenElement === embedEl();
+  const uiHost = () => (gridFullscreen() ? embedEl() : document.body);
   function toast(msg, action = null) {
     document.querySelectorAll('.dggm-toast').forEach((x) => x.remove()); // one at a time
     const t = document.createElement('div');
@@ -804,7 +837,7 @@
     t.setAttribute('role', 'status');
     if (!action) {
       t.textContent = msg;
-      document.body.appendChild(t);
+      uiHost().appendChild(t);
       setTimeout(() => t.remove(), 1900);
       return;
     }
@@ -823,7 +856,7 @@
     // (With reduced motion there is no fade to end it, so it simply goes after a few seconds.)
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
     setTimeout(() => t.remove(), still ? 8000 : 30000);
-    document.body.appendChild(t);
+    uiHost().appendChild(t);
   }
   // A readable name for messages: YouTube IDs mean nothing until the title has loaded.
   const shortName = (key) => {
@@ -842,16 +875,8 @@
     b.addEventListener('click', (ev) => { ev.preventDefault(); ev.stopPropagation(); onClick(ev); });
     return b;
   }
-  // Icon + text button for the tile bar. `tip` (tooltip / accessible name) says what clicking does.
-  function labelBtn(name, text, tip, onClick, extraClass = '') {
-    const b = iconBtn(name, tip, onClick);
-    b.className = `dggm-icon-btn dggm-icon-btn--label ${extraClass}`.trim();
-    setLabelBtn(b, name, text, tip);
-    return b;
-  }
-  function setLabelBtn(b, name, text, tip) {
-    b.innerHTML = `${icon(name, 16)}<span class="dggm-btn-text"></span>`;
-    b.querySelector('.dggm-btn-text').textContent = text;
+  function setIconBtn(b, name, tip) {
+    if (b.dataset.icon !== name) { b.dataset.icon = name; b.innerHTML = icon(name); }
     b.dataset.tip = tip;
     b.setAttribute('aria-label', tip);
   }
@@ -862,7 +887,8 @@
     b.type = 'button';
     b.className = 'button button--secondary dggm-page-btn';
     b.title = title;
-    b.innerHTML = `${name ? icon(name, 20, 2) : ''}<span class="dggm-page-btn__text">${text}</span>`;
+    if (!text) b.setAttribute('aria-label', title);
+    b.innerHTML = `${icon(name, 20, 2)}${text ? `<span class="dggm-page-btn__text">${text}</span>` : ''}`;
     b.addEventListener('click', (ev) => { ev.preventDefault(); onClick(ev); });
     return b;
   }
@@ -877,10 +903,6 @@
     pop.setAttribute('aria-label', 'Add a stream');
     pop.hidden = true;
     pop.innerHTML = `
-      <div class="dggm-pop__head">
-        <p class="dggm-pop__title">Add a stream</p>
-        <span class="dggm-pop__slots"></span>
-      </div>
       <form class="dggm-pop__form">
         <input class="dggm-input" type="text" autocomplete="off" spellcheck="false"
           placeholder="Paste a Twitch, Kick or YouTube link" aria-label="Stream link or platform/name">
@@ -901,10 +923,6 @@
       pop.querySelector('.dggm-pop__error').textContent = err || '';
       if (!err) input.value = '';
     });
-    const close = iconBtn('x', 'Close (Esc)', () => { closePopover(); if (popAnchor && popAnchor.isConnected) popAnchor.focus(); });
-    close.classList.add('dggm-pop__close');
-    close.title = 'Close (Esc)';
-    pop.querySelector('.dggm-pop__head').append(close);
     // Arrow keys move between the field and the suggestions.
     pop.addEventListener('keydown', (ev) => {
       if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
@@ -930,7 +948,6 @@
       const err = addStream(b.dataset.key);
       pop.querySelector('.dggm-pop__error').textContent = err || '';
     });
-    document.body.appendChild(pop);
   }
   const brokenThumbs = new Set(); // preview images that failed: drawn as empty frames from then on
   function sugItem(s) {
@@ -956,11 +973,7 @@
     if (destiny.length) html += `<p class="dggm-pop__label">Destiny is live</p><ul class="dggm-pop__list">${destiny.map(sugItem).join('')}</ul>`;
     if (watching.length) html += `<p class="dggm-pop__label">Chat is watching</p><ul class="dggm-pop__list">${watching.map(sugItem).join('')}</ul>`;
     if (!html) html = `<p class="dggm-pop__note">${feed.ok ? 'Nothing being watched right now.' : 'Loading what chat is watching…'}</p>`;
-    if (list.length >= MAX_STREAMS) html = `<p class="dggm-pop__note">Your grid is full (${MAX_STREAMS}/${MAX_STREAMS}). Remove a stream to add another.</p>` + html;
-    const slots = pop.querySelector('.dggm-pop__slots');
-    slots.textContent = `${list.length || 1}/${MAX_STREAMS}`;
-    slots.title = list.length ? `${list.length} of ${MAX_STREAMS} streams in your grid` : 'One stream playing';
-    slots.classList.toggle('dggm-pop__slots--full', list.length >= MAX_STREAMS);
+    if (list.length >= MAX_STREAMS) html = `<p class="dggm-pop__note">Your grid is full (${MAX_STREAMS}/${MAX_STREAMS}). Remove one to add another.</p>` + html;
     const sec = pop.querySelector('.dggm-pop__sections');
     if (sec.innerHTML !== html) sec.innerHTML = html;
   }
@@ -978,7 +991,8 @@
     pop.style.top = `${Math.max(8, top)}px`;
   }
   function openPopover(anchor) {
-    if (!pop || !pop.isConnected) buildPopover();
+    if (!pop) buildPopover();
+    if (pop.parentNode !== uiHost()) uiHost().appendChild(pop);
     popAnchor = anchor;
     pop.hidden = false;
     pop.querySelector('.dggm-pop__error').textContent = '';
@@ -1006,48 +1020,63 @@
     const add = pageBtn('plus', 'Add Stream', 'Add a stream next to this one', () => togglePopover(add));
     add.setAttribute('aria-haspopup', 'dialog');
     add.setAttribute('aria-expanded', 'false');
-    const count = document.createElement('span');
-    count.className = 'dggm-count';
-    add.append(count);
-    const pipBtn = pageBtn('pip', 'Picture in Picture', 'One stream full size, the others in small windows', () => toggleLayout());
-    const exit = pageBtn('square', 'Exit Grid', 'Close the grid and keep watching one stream (Esc twice)', () => clearGrid());
+    const pipBtn = pageBtn('pip', '', 'Floating layout', () => toggleLayout());
+    const fsBtn = pageBtn('full', '', 'Fullscreen grid (Shift+F)', () => toggleGridFullscreen());
+    const exit = pageBtn('square', '', 'Exit grid (Esc twice)', () => clearGrid());
     const hostRow = document.getElementById('control-buttons');
     if (hostRow) {
       const wrap = document.createElement('span');
       wrap.className = 'dggm-root dggm-page';
       wrap.style.display = 'contents';
-      wrap.append(add, pipBtn, exit);
+      wrap.append(add, pipBtn, fsBtn, exit);
       hostRow.append(wrap); // after the site's own buttons, so Subscribe stays first
-      pageControls = { wrap, add, count, pipBtn, exit };
+      pageControls = { wrap, add, pipBtn, fsBtn, exit };
     } else {
       // Fallback if the site's control row isn't there: a kickstiny-style bar on the player.
       const wrap = document.createElement('div');
       wrap.className = 'dggm-root dggm-floating';
       const a = iconBtn('plus', 'Add stream', () => togglePopover(a));
-      const pp = iconBtn('pip', 'Picture in Picture', () => toggleLayout());
+      const pp = iconBtn('pip', 'Floating layout', () => toggleLayout());
+      const fs = iconBtn('full', 'Fullscreen grid', () => toggleGridFullscreen());
       const x = iconBtn('square', 'Exit grid', () => clearGrid());
-      wrap.append(a, pp, x);
+      wrap.append(a, pp, fs, x);
       embedEl().appendChild(wrap);
-      pageControls = { wrap, add: a, count: null, pipBtn: pp, exit: x };
+      pageControls = { wrap, add: a, pipBtn: pp, fsBtn: fs, exit: x };
     }
   }
 
   function toggleLayout() {
     layoutMode = layoutMode === 'pip' ? 'grid' : 'pip';
+    pipHidden = false;
     persist();
     render();
   }
+  function setPipHidden(hide) {
+    if (layoutMode !== 'pip' || !gridActive()) return;
+    pipHidden = hide;
+    persist();
+    layout();
+  }
+  // The whole grid, not one player: the site's player box goes fullscreen with the grid in it.
+  function toggleGridFullscreen() {
+    if (gridFullscreen()) { document.exitFullscreen().catch(() => {}); return; }
+    const e = embedEl();
+    if (e && e.requestFullscreen && gridActive()) e.requestFullscreen().catch(() => toast("The browser didn't allow fullscreen"));
+  }
+  document.addEventListener('fullscreenchange', () => {
+    closePopover();
+    if (!gridActive()) return;
+    updateTileState();
+    scheduleLayout();
+  });
 
   function updatePageControls() {
-    const { wrap, count, pipBtn, exit } = pageControls;
+    const { wrap, pipBtn, fsBtn, exit } = pageControls;
     if (!wrap.isConnected) return;
     exit.style.display = gridActive() ? '' : 'none';
     pipBtn.style.display = gridActive() ? '' : 'none';
     pipBtn.setAttribute('aria-pressed', String(layoutMode === 'pip'));
-    if (count) {
-      count.textContent = `${list.length}/${MAX_STREAMS}`;
-      count.style.display = gridActive() ? '' : 'none';
-    }
+    fsBtn.style.display = gridActive() && document.fullscreenEnabled ? '' : 'none';
   }
 
   // ---------- layout ----------
@@ -1056,6 +1085,18 @@
     if (layoutQueued) return;
     layoutQueued = true;
     requestAnimationFrame(() => { layoutQueued = false; if (grid && grid.isConnected) { syncTheater(); layout(); } });
+  }
+  const cornerOf = (key) => pipCorners[key] || 'br';
+  function pipMetrics() {
+    const W = grid.clientWidth, H = grid.clientHeight;
+    const m = 12, gap = 8, bottom = Math.min(72, H * 0.14);
+    const left = list.slice(1).filter((k) => cornerOf(k)[1] === 'l').length;
+    const k = Math.max(left, list.length - 1 - left, 1); // windows on the fuller side
+    let w = pipSize ? Math.max(140, Math.min(W * 0.45, W * pipSize)) : Math.max(160, Math.min(360, W * 0.24));
+    let h = (w * 9) / 16;
+    const room = H - m - bottom;
+    if (k * h + (k - 1) * gap > room) { h = Math.max(60, (room - (k - 1) * gap) / k); w = (h * 16) / 9; }
+    return { m, gap, bottom, w, h };
   }
   function layout() {
     const n = list.length;
@@ -1068,6 +1109,7 @@
     // Tiles are placed with CSS, never reordered in the DOM: moving an iframe reloads it.
     const pip = layoutMode === 'pip';
     grid.classList.toggle('dggm-grid--pip', pip);
+    grid.classList.toggle('dggm-grid--hidden', pip && pipHidden);
     for (const t of tiles.values()) {
       t.el.classList.remove('dggm-tile--main', 'dggm-tile--pip');
       for (const prop of ['left', 'top', 'width', 'height']) t.el.style[prop] = '';
@@ -1075,36 +1117,43 @@
       t.el.style.removeProperty('--dggm-pip-room');
       t.pipRoom = 0;
       t.el.style.removeProperty('--dggm-bar-occ');
-      t.occ = 0;
+      t.el.style.removeProperty('--dggm-bar-shift');
+      delete t.el.dataset.corner;
+      t.occ = t.shift = 0;
     }
     if (pip) {
-      // Stream 1 fills the player; the rest are small 16:9 windows stacked up the right-hand side,
-      // above the bottom band where players keep their own controls.
+      // Stream 1 fills the player; the rest are small 16:9 windows stacked from their corners. The
+      // bottom band is left free: that's where players keep their own controls.
       const W = grid.clientWidth, H = grid.clientHeight;
-      const m = 12, gap = 8, bottom = Math.min(72, H * 0.14), k = n - 1;
-      let w = Math.max(160, Math.min(360, W * 0.24));
-      let h = (w * 9) / 16;
-      const room = H - m - bottom;
-      if (k * h + (k - 1) * gap > room) { h = Math.max(60, (room - (k - 1) * gap) / k); w = (h * 16) / 9; }
+      const { m, gap, bottom, w, h } = pipMetrics();
+      const used = { tl: 0, tr: 0, bl: 0, br: 0 };
+      let topL = H, topR = H; // how high the windows on each side reach
       list.forEach((k2, i) => {
         const t = tiles.get(k2);
         if (!t) return;
         place(t, '', '');
-        if (i === 0) {
-          t.el.classList.add('dggm-tile--main');
-          // If the small windows reach up to the top, centre this stream's tab and bar in the space
-          // left of them, so the windows don't cover its buttons.
-          const highest = H - bottom - h - (k - 1) * (h + gap);
-          t.occ = highest < 96 ? Math.round(w + 2 * m) : 0;
-          if (t.occ) t.el.style.setProperty('--dggm-occ', `${t.occ}px`);
-          return;
-        }
+        if (i === 0) { t.el.classList.add('dggm-tile--main'); return; }
+        const c = cornerOf(k2);
+        const n2 = used[c]++;
+        const y = c[0] === 't' ? m + n2 * (h + gap) : H - bottom - h - n2 * (h + gap);
+        if (c[1] === 'l') topL = Math.min(topL, y); else topR = Math.min(topR, y);
+        t.el.dataset.corner = c;
         t.el.classList.add('dggm-tile--pip');
-        // Its bar can use the width from the player's left edge (plus a margin) to the window's right edge.
+        // Its bar can use the width from the window's outer edge to the player's far edge (less a margin).
         t.pipRoom = Math.round(Math.max(w - 8, Math.min(W - 2 * m - 8, 480)));
         t.el.style.setProperty('--dggm-pip-room', `${t.pipRoom}px`);
-        Object.assign(t.el.style, { left: `${Math.round(W - m - w)}px`, top: `${Math.round(H - bottom - h - (i - 1) * (h + gap))}px`, width: `${Math.round(w)}px`, height: `${Math.round(h)}px` });
+        Object.assign(t.el.style, { left: `${Math.round(c[1] === 'l' ? m : W - m - w)}px`, top: `${Math.round(y)}px`, width: `${Math.round(w)}px`, height: `${Math.round(h)}px` });
       });
+      // Where small windows reach up to the top, centre the big stream's tab and bar in the space
+      // beside them, so the windows don't cover its buttons.
+      const main = tiles.get(list[0]);
+      if (main && !pipHidden) {
+        const L = topL < 96 ? Math.round(w + 2 * m) : 0, R = topR < 96 ? Math.round(w + 2 * m) : 0;
+        main.occ = L + R;
+        main.shift = R - L;
+        if (main.shift) main.el.style.setProperty('--dggm-occ', `${main.shift}px`);
+      }
+      grid.querySelector('.dggm-unhide__count').textContent = String(n - 1);
     } else if (focusIdx >= 0) {
       if (tall) { grid.style.gridTemplateRows = '3fr 1fr'; grid.style.gridTemplateColumns = `repeat(${n - 1}, 1fr)`; }
       else { grid.style.gridTemplateColumns = '3fr 1fr'; grid.style.gridTemplateRows = `repeat(${n - 1}, 1fr)`; }
@@ -1149,14 +1198,15 @@
 
   // How much the bar shows depends on what fits, not on fixed widths: a long YouTube title or a
   // zoomed page changes that. Start from the fullest bar and step down until it fits the tile:
-  // drop the platform name, then button text (tooltips still explain), then the channel name.
-  const BAR_STEPS = ['', 'dggm-tile--compact', 'dggm-tile--narrow', 'dggm-tile--tiny', 'dggm-tile--mini'];
+  // drop the name and volume, then the buttons that have another way (F, drag, the page's row).
+  const BAR_STEPS = ['', 'dggm-tile--tiny', 'dggm-tile--mini'];
   function sizeClasses() {
     for (const t of tiles.values()) {
       const right = t.bar.querySelector('.dggm-bar__right');
       const tryFit = (occ) => {
-        // occ: space on the right taken by picture-in-picture windows, which the bar keeps clear of.
+        // occ: space taken by the small windows, which the bar keeps clear of.
         if (occ) t.el.style.setProperty('--dggm-bar-occ', `${occ}px`); else t.el.style.removeProperty('--dggm-bar-occ');
+        if (occ && t.shift) t.el.style.setProperty('--dggm-bar-shift', `${t.shift}px`); else t.el.style.removeProperty('--dggm-bar-shift');
         // the bar keeps .25rem from each edge; a small window's bar may grow left over the big stream
         const room = t.pipRoom || t.el.clientWidth - occ - 8;
         const fits = () => t.bar.scrollWidth <= room && right.scrollWidth <= right.clientWidth + 1;
@@ -1186,10 +1236,9 @@
     bar.className = 'dggm-bar';
     const left = document.createElement('div');
     left.className = 'dggm-bar__left';
-    left.innerHTML = `<span class="dggm-info"><span class="dggm-info__name"><span class="dggm-info__dot"></span><span class="dggm-info__name-text"></span></span><span class="dggm-info__meta"></span></span>`;
+    left.innerHTML = `<span class="dggm-info"><span class="dggm-info__name"><span class="dggm-info__name-text"></span></span></span>`;
     const right = document.createElement('div');
     right.className = 'dggm-bar__right';
-    const audioBtn = labelBtn('volX', 'Listen', '', () => setAudio(key), 'dggm-btn-audio');
     const slider = document.createElement('input');
     slider.type = 'range';
     slider.min = '0';
@@ -1198,17 +1247,21 @@
     slider.setAttribute('aria-label', 'Volume');
     slider.addEventListener('input', () => setVolume(key, Number(slider.value)));
     slider.addEventListener('wheel', (ev) => { ev.preventDefault(); setVolume(key, Math.max(0, Math.min(100, Number(slider.value) + (ev.deltaY < 0 ? 5 : -5)))); }, { passive: false });
-    const focusBtn = labelBtn('max', 'Enlarge', '', () => toggleFocus(key), 'dggm-btn-focus');
-    const mainBtn = labelBtn('main', 'Main', 'Make this the main stream: slot 1, shown in the page title', () => setMain(key), 'dggm-btn-main');
-    const removeBtn = iconBtn('x', 'Remove from grid', () => removeStream(key));
+    const focusBtn = iconBtn('max', 'Enlarge', () => (layoutMode === 'pip' ? setMain(key) : toggleFocus(key)));
+    focusBtn.classList.add('dggm-btn-focus');
+    const hideBtn = iconBtn('hide', 'Hide small windows (H)', () => setPipHidden(true));
+    hideBtn.classList.add('dggm-btn-hide');
+    const removeBtn = iconBtn('x', 'Remove', () => removeStream(key));
     removeBtn.classList.add('dggm-icon-btn--remove');
     // When the site hides its button row (Cinema Mode, or a short player e.g. a zoomed-in page),
-    // the bar carries Add, Picture in Picture and Exit instead.
+    // the bar carries the grid's own buttons instead.
     const theaterAdd = iconBtn('plus', 'Add a stream', () => togglePopover(theaterAdd));
-    const theaterPip = iconBtn('pip', 'Picture in Picture', () => toggleLayout());
+    const theaterPip = iconBtn('pip', 'Floating layout', () => toggleLayout());
+    const theaterFs = iconBtn('full', 'Fullscreen grid (Shift+F)', () => toggleGridFullscreen());
+    theaterFs.hidden = !document.fullscreenEnabled;
     const theaterExit = iconBtn('square', 'Exit grid (Esc twice)', () => clearGrid());
-    for (const b of [theaterAdd, theaterPip, theaterExit]) b.classList.add('dggm-btn-theater');
-    right.append(audioBtn, slider, focusBtn, mainBtn, theaterAdd, theaterPip, theaterExit, removeBtn);
+    for (const b of [theaterAdd, theaterPip, theaterFs, theaterExit]) b.classList.add('dggm-btn-theater');
+    right.append(slider, focusBtn, hideBtn, theaterAdd, theaterPip, theaterFs, theaterExit, removeBtn);
     const sep = document.createElement('span');
     sep.className = 'dggm-bar__sep';
     bar.append(left, sep, right);
@@ -1232,12 +1285,30 @@
     status.className = 'dggm-status';
     status.innerHTML = '<div class="dggm-status__card"><span class="dggm-status__icon"></span><span class="dggm-status__text"></span></div>';
 
-    // Always-visible top tab: shows whether you hear this stream, opens the bar, and is the drag
-    // handle for swapping places with another stream.
-    const handle = document.createElement('div');
+    // Always-visible top tab: shows whether you hear this stream, click to hear it, point at it to
+    // open the bar, drag it to move the stream.
+    const handle = document.createElement('button');
+    handle.type = 'button';
     handle.className = 'dggm-handle';
-    handle.setAttribute('aria-hidden', 'true');
     handle.addEventListener('pointerdown', (ev) => startDrag(ev, key));
+    handle.addEventListener('click', (ev) => { if (ev.detail === 0) setAudio(key); }); // keyboard; the pointer goes through startDrag
+    // The bar stays a moment after the pointer leaves, so a small slip doesn't close it.
+    let closing = 0;
+    const openBar = (ms = 0) => {
+      clearTimeout(closing);
+      for (const o of tiles.values()) if (o.el !== el) o.el.classList.remove('dggm-tile--open');
+      el.classList.add('dggm-tile--open');
+      if (ms) closeBar(ms);
+    };
+    const closeBar = (ms) => { clearTimeout(closing); closing = setTimeout(() => el.classList.remove('dggm-tile--open'), ms); };
+    for (const x of [handle, bar]) {
+      x.addEventListener('pointerenter', (ev) => { if (ev.pointerType !== 'touch') openBar(); });
+      x.addEventListener('pointerleave', (ev) => { if (ev.pointerType !== 'touch') closeBar(350); });
+    }
+    bar.addEventListener('pointerdown', (ev) => { if (ev.pointerType === 'touch') openBar(4000); });
+    const grip = document.createElement('div');
+    grip.className = 'dggm-grip';
+    grip.addEventListener('pointerdown', startResize);
 
     // Name and spinner until the player's page has loaded (the frame is black until then).
     const loading = document.createElement('div');
@@ -1247,12 +1318,12 @@
     frame.addEventListener('load', () => setTimeout(doneLoading, 300));
     setTimeout(doneLoading, 10000); // never leave it up if a player never reports loaded
 
-    el.append(frame, loading, status, handle, bar);
+    el.append(frame, loading, status, grip, handle, bar);
     // Show the bar briefly when a stream appears, so people see where its controls live.
     el.classList.add('dggm-tile--peek');
     setTimeout(() => el.classList.remove('dggm-tile--peek'), 3000);
     const src = srcFor(key);
-    const t = { el, frame, bar, left, audioBtn, slider, focusBtn, mainBtn, theaterPip, handle, status, statusKind: null, blocked: false,
+    const t = { el, frame, bar, left, slider, focusBtn, hideBtn, theaterPip, theaterFs, handle, openBar, madeAt: Date.now(), status, statusKind: null, blocked: false,
       player: { kind: src ? kindOf(src) : 'reload', ready: false, reported: {} } };
     tiles.set(key, t);
     // Anything that changes what the bar shows (a label, the slider appearing once the player reports
@@ -1269,9 +1340,8 @@
     for (const [key, t] of tiles) {
       const d = describe(key);
       const resolvable = key === CURRENT || resolveUrl(key);
-      t.left.querySelector('.dggm-info__name-text').textContent = d.name;
+      t.left.querySelector('.dggm-info__name-text').textContent = resolvable ? d.name : `${d.name} (unsupported)`;
       t.el.querySelector('.dggm-loading__name').textContent = d.name;
-      t.left.querySelector('.dggm-info__meta').textContent = resolvable ? d.meta : 'unsupported';
       t.left.title = d.full;
     }
     scheduleSize(); // a longer name may no longer fit
@@ -1285,17 +1355,17 @@
     t.statusDetail = detail;
     t.el.classList.toggle('dggm-tile--offline', kind === 'offline');
     t.el.classList.toggle('dggm-tile--blocked', kind === 'blocked');
-    const name = describe(key).name;
     t.status.querySelector('.dggm-status__icon').innerHTML = kind === 'blocked' ? icon('ban', 18) : '';
     t.status.querySelector('.dggm-status__text').innerHTML = kind === 'blocked' ? `Blocked on bigscreen<small>${esc(detail)}</small>` : '';
-    t.handle.title = kind === 'offline' ? `${name} is offline` : handleTip(key);
+    labelHandle(key);
   }
-  // What the tab does, shown on hover (it's the drag handle and the way to the controls).
-  function handleTip(key) {
-    const i = list.indexOf(key);
-    if (i < 0) return '';
-    const n = i + 1;
-    return `${key === audioKey ? `Stream ${n}: you're hearing this` : `Stream ${n}: press ${n} to hear it`} · drag onto another stream to swap`;
+  // The tab's accessible name. (No hover tooltip: it would sit on top of the bar that opens.)
+  function labelHandle(key) {
+    const t = tiles.get(key);
+    const n = list.indexOf(key) + 1;
+    if (!t || !n) return;
+    t.handle.setAttribute('aria-label', `Hear stream ${n}, ${describe(key).name}${t.statusKind === 'offline' ? ' (offline)' : ''}`);
+    t.handle.setAttribute('aria-pressed', String(key === audioKey));
   }
   function refreshTileStatus(key) {
     const t = tiles.get(key);
@@ -1327,9 +1397,6 @@
       if (!t) return;
       const hasAudio = k === audioKey;
       t.el.classList.toggle('dggm-tile--audio', hasAudio);
-      t.audioBtn.setAttribute('aria-pressed', String(hasAudio));
-      if (hasAudio) setLabelBtn(t.audioBtn, 'vol', 'Listening', `You’re hearing this stream (key ${i + 1})`);
-      else setLabelBtn(t.audioBtn, 'volX', 'Listen', `Hear this stream instead, muting the other (key ${i + 1})`);
       // Volume only for the stream you hear, and only where the player lets us set it.
       t.slider.hidden = !(hasAudio && hasAudioApi(t.player));
       const vol = volumes[k] ?? 100;
@@ -1337,16 +1404,14 @@
       t.slider.style.setProperty('--v', `${vol}%`);
       t.handle.innerHTML = `${icon(hasAudio ? 'vol' : 'volX', 16)}<span class="dggm-handle__text">Offline</span>`;
       t.handle.dataset.slot = String(i + 1);
-      if (t.statusKind !== 'offline') t.handle.title = handleTip(k);
-      const focused = k === focusKey;
-      t.focusBtn.setAttribute('aria-pressed', String(focused));
-      if (focused) setLabelBtn(t.focusBtn, 'min', 'Shrink', 'Back to equal sizes (F)');
-      else setLabelBtn(t.focusBtn, 'max', 'Enlarge', hasAudio ? 'Make this stream big, the others small (F)' : 'Make this stream big, the others small');
-      t.mainBtn.hidden = i === 0;
-      t.focusBtn.hidden = layoutMode === 'pip'; // in picture-in-picture, Main is what makes a stream big
-      t.theaterPip.setAttribute('aria-pressed', String(layoutMode === 'pip'));
-      t.mainBtn.dataset.tip = layoutMode === 'pip' ? 'Make this the big stream' : 'Make this the main stream: slot 1, shown in the page title';
-      t.mainBtn.setAttribute('aria-label', t.mainBtn.dataset.tip);
+      labelHandle(k);
+      const pip = layoutMode === 'pip';
+      const focused = !pip && k === focusKey;
+      setIconBtn(t.focusBtn, focused ? 'min' : 'max', (focused ? 'Shrink' : 'Enlarge') + (hasAudio ? ' (F)' : ''));
+      t.focusBtn.hidden = pip && i === 0; // already the big one
+      t.hideBtn.hidden = !pip || i === 0;
+      t.theaterPip.setAttribute('aria-pressed', String(pip));
+      setIconBtn(t.theaterFs, gridFullscreen() ? 'unfull' : 'full', gridFullscreen() ? 'Exit fullscreen (Esc)' : 'Fullscreen grid (Shift+F)');
       const hov = t.bar.querySelector("[data-tip]:hover");
       if (hov) t.bar.dataset.tip = hov.dataset.tip; // keep the tooltip true after a click changes the button
       t.el.classList.toggle('dggm-tile--first', i === 0);
@@ -1366,7 +1431,7 @@
     applyQualityAll(); // the stream you hear always gets full quality
   }
   const MAX_VOLUMES = 30; // remembered per stream; the oldest are forgotten
-  function setVolume(key, v) {
+  function rememberVolume(key, v) {
     delete volumes[key]; // re-insert so it counts as the most recent
     volumes[key] = v;
     const keys = Object.keys(volumes);
@@ -1374,15 +1439,57 @@
     persist();
     const t = tiles.get(key);
     if (t) { t.slider.value = String(v); t.slider.style.setProperty('--v', `${v}%`); }
+  }
+  function setVolume(key, v) {
+    rememberVolume(key, v);
     applyAudio(key);
   }
+  // Making a stream the big one moves the sound to it.
   function toggleFocus(key) {
     focusKey = focusKey === key ? null : key;
+    if (focusKey) setAudio(key);
     persist();
     render();
   }
-  // Make a stream slot 1: it leads the layout, and the site's title/badges show it.
-  // Drag a stream's tab onto another stream to swap their places. While the button is down, an
+  // Keys 1-4, on the page or inside a player.
+  function listenTo(i) {
+    const k = gridActive() && list[i];
+    if (k) setAudio(k);
+    return !!k;
+  }
+  // Follow the pointer over the grid until the button is up. An invisible shield covers the
+  // players meanwhile: their iframes would otherwise swallow the pointer.
+  function startResize(ev) {
+    if (ev.button !== 0 || !grid) return;
+    ev.preventDefault();
+    if (Date.now() - lastGrip < 350) { lastGrip = 0; pipSize = null; persist(); layout(); return; } // double-click: automatic size
+    lastGrip = Date.now();
+    const left = ev.currentTarget.parentNode.dataset.corner[1] === 'l';
+    const x0 = ev.clientX, w0 = pipMetrics().w;
+    const shield = document.createElement('div');
+    shield.className = 'dggm-drag-shield';
+    shield.style.cursor = getComputedStyle(ev.currentTarget).cursor;
+    grid.appendChild(shield);
+    grid.classList.add('dggm-grid--resizing');
+    const move = (e) => {
+      const dx = e.clientX - x0;
+      if (!dx) return;
+      pipSize = Math.max(0.1, Math.min(0.45, (w0 + (left ? dx : -dx)) / grid.clientWidth));
+      layout();
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', move, true);
+      for (const n of ['pointerup', 'pointercancel', 'blur']) window.removeEventListener(n, finish, true);
+      shield.remove();
+      if (grid) grid.classList.remove('dggm-grid--resizing');
+      persist();
+    };
+    window.addEventListener('pointermove', move, true);
+    for (const n of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(n, finish, true);
+  }
+  let lastGrip = 0;
+  // Click a stream's tab to hear it, or drag it onto another stream to swap their places. In the
+  // floating layout a small window can also be dropped on a corner. While the button is down, an
   // invisible shield covers the grid: otherwise the players' iframes would swallow the pointer
   // (pointer capture doesn't survive moving over a cross-origin frame).
   function startDrag(ev, key) {
@@ -1400,6 +1507,21 @@
     let ghost = null; // a copy of the tab that follows the pointer (the real one stays put, and small windows clip)
     const g0 = grid.getBoundingClientRect();
     const h0 = t.handle.getBoundingClientRect();
+    // Corners a small window can move to (not the one it's in).
+    const corners = [];
+    let corner = null;
+    const showCorners = () => {
+      if (layoutMode !== 'pip' || list[0] === key) return;
+      const { m, bottom, w, h } = pipMetrics();
+      for (const c of CORNERS) {
+        if (c === cornerOf(key)) continue;
+        const d = document.createElement('div');
+        d.className = 'dggm-corner';
+        Object.assign(d.style, { width: `${w}px`, height: `${h}px`, [c[0] === 't' ? 'top' : 'bottom']: `${c[0] === 't' ? m : bottom}px`, [c[1] === 'l' ? 'left' : 'right']: `${m}px` });
+        grid.appendChild(d);
+        corners.push({ c, d, r: d.getBoundingClientRect() });
+      }
+    };
     const setTarget = (k) => {
       if (k === target) return;
       if (target && tiles.get(target)) tiles.get(target).el.classList.remove('dggm-tile--drop');
@@ -1415,10 +1537,15 @@
         ghost = t.handle.cloneNode(true);
         ghost.className = 'dggm-handle dggm-drag-ghost';
         grid.appendChild(ghost);
+        showCorners();
       }
       Object.assign(ghost.style, { left: `${h0.left - g0.left + e.clientX - sx}px`, top: `${h0.top - g0.top + e.clientY - sy}px` });
-      const over = root.elementsFromPoint(e.clientX, e.clientY).map((x) => x !== shield && x.closest && x.closest('.dggm-tile')).find((x) => x && x !== t.el);
-      setTarget(over ? over.dataset.key : null);
+      // Only the stream on top counts: over its own window, a drop does nothing.
+      const over = root.elementsFromPoint(e.clientX, e.clientY).map((x) => x !== shield && x.closest && x.closest('.dggm-tile')).find((x) => x);
+      const small = over && over.classList.contains('dggm-tile--pip');
+      corner = small ? null : (corners.find(({ r }) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) || {}).c || null;
+      for (const x of corners) x.d.classList.toggle('dggm-corner--on', x.c === corner);
+      setTarget(over && over !== t.el && !corner ? over.dataset.key : null);
     };
     const finish = (e) => {
       window.removeEventListener('pointermove', move, true);
@@ -1427,11 +1554,18 @@
       window.removeEventListener('blur', finish);
       shield.remove();
       if (ghost) ghost.remove();
+      for (const x of corners) x.d.remove();
       t.el.classList.remove('dggm-tile--dragging');
       grid.classList.remove('dggm-grid--dragging');
       const to = target;
       setTarget(null);
-      if (dragging && to && e.type === 'pointerup') swapStreams(key, to);
+      if (e.type !== 'pointerup') return;
+      if (!dragging) {
+        // By touch there is no hover: the first tap opens the controls, the next switches the sound.
+        if (e.pointerType === 'touch' && !t.el.classList.contains('dggm-tile--open')) t.openBar(4000);
+        else setAudio(key);
+      } else if (corner) { pipCorners[key] = corner; persist(); layout(); }
+      else if (to) swapStreams(key, to);
     };
     window.addEventListener('pointermove', move, true);
     window.addEventListener('pointerup', finish, true);
@@ -1442,6 +1576,10 @@
     const i = list.indexOf(a), j = list.indexOf(b);
     if (i < 0 || j < 0 || i === j) return;
     [list[i], list[j]] = [list[j], list[i]];
+    if (layoutMode === 'pip') {
+      [pipCorners[a], pipCorners[b]] = [cornerOf(b), cornerOf(a)];
+      if (i === 0 || j === 0) setAudio(list[0]); // it's the big one now
+    }
     persist();
     if ((i === 0 || j === 0) && list[0] !== CURRENT) {
       history.replaceState(null, '', location.pathname + location.search + '#' + list[0]);
@@ -1453,8 +1591,10 @@
   function setMain(key) {
     const i = list.indexOf(key);
     if (i <= 0) return;
+    if (layoutMode === 'pip') { swapStreams(list[0], key); return; } // the others keep their places
     list.splice(i, 1);
     list.unshift(key);
+    setAudio(key);
     persist();
     if (key !== CURRENT) {
       history.replaceState(null, '', location.pathname + location.search + '#' + key);
@@ -1492,6 +1632,11 @@
       st.textContent = css;
       grid = document.createElement('div');
       grid.className = 'dggm-root dggm-grid';
+      const unhide = iconBtn('pip', 'Show small windows (H)', () => setPipHidden(false));
+      unhide.className = 'dggm-unhide';
+      unhide.title = 'Show small windows (H)';
+      unhide.innerHTML = `${icon('pip', 16)}<span class="dggm-unhide__count"></span>`;
+      grid.append(unhide);
       root.append(st, grid);
       e.appendChild(gridHost);
       tiles.clear();
@@ -1508,7 +1653,8 @@
     layout();
   }
 
-  // Cinema Mode (the site's theater mode) hides its button row; stream 1's bar then carries Add/PiP/Exit.
+  // Cinema Mode (the site's theater mode) hides its button row, and so does fullscreen; stream 1's
+  // bar then carries those buttons.
   const streamPanel = document.getElementById('stream-panel');
   // The site also hides that row itself when the player panel is short (e.g. a zoomed-in page), so
   // check whether the row is actually showing rather than only looking for Cinema Mode.
@@ -1516,7 +1662,7 @@
     if (!gridHost) return;
     const row = document.getElementById('control-buttons');
     const rowShowing = !!row && row.getClientRects().length > 0 && getComputedStyle(row).visibility !== 'hidden';
-    gridHost.classList.toggle('dggm-theater', !rowShowing);
+    gridHost.classList.toggle('dggm-theater', !rowShowing || gridFullscreen());
   };
   if (streamPanel) new MutationObserver(() => { syncTheater(); scheduleLayout(); }).observe(streamPanel, { attributes: true, attributeFilter: ['class'] });
 
@@ -1550,20 +1696,20 @@
         // Nothing on screen to pair it with (Destiny offline, no stream picked): a grid of one is
         // just the normal player, so let the site play it.
         location.hash = key;
-        toast(`Playing ${shortName(key)}`);
         return '';
       }
       audioKey = list[0];
     }
     list.push(key);
+    pipHidden = false; // so you see what you added
     persist();
     render();
-    if (list.length >= 2) toast(`Added ${shortName(key)}`);
     return '';
   }
 
   // Back to a single stream: drop the grid and let the site's player show `keep`.
   function exitGrid(keep) {
+    if (gridFullscreen()) document.exitFullscreen().catch(() => {});
     list = [];
     focusKey = null;
     audioKey = null;
@@ -1579,12 +1725,11 @@
       const after = JSON.stringify(list);
       toast(msg, { label: 'Undo', run: () => {
         if (JSON.stringify(list) !== after) { toast("Can't undo: the grid has changed since"); return; }
-        const wasActive = gridActive();
         list = before.list;
         focusKey = before.focusKey;
         audioKey = before.audioKey;
         persist();
-        if (!wasActive && list[0] !== CURRENT) {
+        if (list[0] !== CURRENT && currentHashKey() !== list[0]) {
           // The site's title and badges follow stream 1 again; its player is re-blanked by our watcher.
           history.replaceState(null, '', location.pathname + location.search + '#' + list[0]);
           siteReroute();
@@ -1615,6 +1760,7 @@
     const k = currentHashKey();
     if (!k || list.includes(k)) { blankNative(); return; }
     const old = list[0];
+    const undo = offerUndo(`Replaced ${shortName(old)}`);
     list[0] = k;
     const t = tiles.get(old);
     if (t) { t.el.remove(); tiles.delete(old); }
@@ -1622,6 +1768,7 @@
     if (audioKey === old) audioKey = k;
     persist();
     render();
+    undo();
   });
 
   // ---------- keyboard shortcuts ----------
@@ -1641,13 +1788,15 @@
     }
     if (typing || !gridActive()) return;
     if (/^[1-4]$/.test(ev.key)) {
-      const k = list[Number(ev.key) - 1];
-      if (!k) return;
-      ev.preventDefault();
-      if (k !== audioKey) { setAudio(k); toast(`Listening to ${shortName(k)}`); }
+      if (listenTo(Number(ev.key) - 1)) ev.preventDefault();
     } else if (ev.key === 'f' || ev.key === 'F') {
       ev.preventDefault();
-      if (layoutMode === 'pip') setMain(audioKey); else toggleFocus(audioKey);
+      if (ev.shiftKey) toggleGridFullscreen();
+      else if (layoutMode === 'pip') setMain(audioKey);
+      else toggleFocus(audioKey);
+    } else if ((ev.key === 'h' || ev.key === 'H') && layoutMode === 'pip') {
+      ev.preventDefault();
+      setPipHidden(!pipHidden);
     }
   });
 
@@ -1786,11 +1935,25 @@
 
   // Talk to the grid on destiny.gg: receive commands, report state.
   function linkToGrid(dgg, onCmd) {
+    let inGrid = false;
     window.addEventListener('message', (ev) => {
       if (ev.source !== window.parent || ev.origin !== dgg) return;
       const d = ev.data;
-      if (d && d.dggm === 1 && d.cmd) onCmd(d.cmd);
+      if (d && d.dggm === 1 && d.cmd) {
+        inGrid = true; // the grid talks to its own players only, never to the site's single player
+        document.documentElement.classList.add('ks-in-grid');
+        onCmd(d.cmd);
+      }
     });
+    // The grid's 1-4 keys keep working after a click has put the keyboard inside this player.
+    window.addEventListener('keydown', (ev) => {
+      if (!inGrid || !/^[1-4]$/.test(ev.key) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const t = ev.target;
+      if (t && (t.isContentEditable || (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== 'range'))) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      window.parent.postMessage({ dggm: 1, key: ev.key }, dgg);
+    }, true);
     let last = '';
     return (state) => {
       const s = JSON.stringify(state);
@@ -1798,6 +1961,13 @@
       last = s;
       window.parent.postMessage({ dggm: 1, state }, dgg);
     };
+  }
+
+  // Pop out: the browser's own picture-in-picture window, which stays above other apps. It has to be
+  // asked for by a click inside the player, so the button lives here and not on the grid's bar.
+  function poppedOut(video) { return !!video && document.pictureInPictureElement === video; }
+  function togglePopOut(video) {
+    (poppedOut(video) ? document.exitPictureInPicture() : video.requestPictureInPicture()).catch(() => {});
   }
 
   // Shared pieces for the in-player controls. Built on demand: in a player frame the script
@@ -1813,8 +1983,7 @@
       settings: [['path', { d: 'M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915' }], ['circle', { cx: '12', cy: '12', r: '3' }]],
       maximize: [['path', { d: 'M8 3H5a2 2 0 0 0-2 2v3' }], ['path', { d: 'M21 8V5a2 2 0 0 0-2-2h-3' }], ['path', { d: 'M3 16v3a2 2 0 0 0 2 2h3' }], ['path', { d: 'M16 21h3a2 2 0 0 0 2-2v-3' }]],
       minimize: [['path', { d: 'M8 3v3a2 2 0 0 1-2 2H3' }], ['path', { d: 'M21 8h-3a2 2 0 0 1-2-2V3' }], ['path', { d: 'M3 16h3a2 2 0 0 1 2 2v3' }], ['path', { d: 'M16 21v-3a2 2 0 0 1 2-2h3' }]],
-      youtube: [['path', { d: 'M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17' }], ['path', { d: 'm10 15 5-3-5-3z' }]],
-      twitch: [['path', { d: 'M21 2H3v16h5v4l4-4h5l4-4V2zm-10 9V7m5 4V7' }]],
+      popout: [['path', { d: 'M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6' }], ['path', { d: 'm21 3-9 9' }], ['path', { d: 'M15 3h6v6' }]],
       right: [['path', { d: 'm9 18 6-6-6-6' }]],
       left: [['path', { d: 'm15 18-6-6 6-6' }]],
     };
@@ -1904,10 +2073,11 @@
       .ks-switch::before { content: ""; position: absolute; left: 4px; bottom: 4px; width: 12px; height: 12px; border-radius: 50%; background: #edeef0; transition: transform 200ms cubic-bezier(0.165, 0.84, 0.44, 1); }
       [aria-checked="true"] > .ks-switch { background: #0090ff; box-shadow: none; }
       [aria-checked="true"] > .ks-switch::before { transform: translateX(12px); }
+      html.ks-in-grid .ks__center { display: none; } /* the grid's own bar names the stream */
       @media (max-width: 840px) { .ks-info__meta { display: none; } }
       @media (max-width: 560px) { .ks__center { display: none; } .ks__time--dur { display: none; } }
       @media (max-width: 410px) { .ks-vol .ks-slider { display: none !important; } .ks__bar { inset-inline: 8px; bottom: 8px; } }
-      @media (max-width: 300px) { .ks__bar { padding: 2px; } .ks__left, .ks__right { gap: 2px; } .ks-btn { height: 32px; border-radius: 8px; } .ks-btn svg { width: 18px; height: 18px; } .ks-btn--site { display: none; } }
+      @media (max-width: 300px) { .ks__bar { padding: 2px; } .ks__left, .ks__right { gap: 2px; } .ks-btn { height: 32px; border-radius: 8px; } .ks-btn svg { width: 18px; height: 18px; } }
       @media (max-height: 160px) { .ks__seek { display: none; } }
       /* Tiny players (small grid tiles on a zoomed-in page): keep play, mute and then settings. */
       @media (max-width: 200px) { .ks-info, .ks__time { display: none !important; } .ks__right > :not(:first-child) { display: none; } .ks__bar { inset-inline: 4px; bottom: 4px; } }
@@ -1989,9 +2159,10 @@
     menu.hidden = true;
     settingsWrap.append(menu, settingsBtn);
     const fsBtn = btn('maximize', 'Fullscreen (F)', () => toggleFullscreen());
-    const siteBtn = btn(a.siteIcon, a.siteLabel, () => { a.openSite(); a.pause(); });
-    siteBtn.classList.add('ks-btn--site');
-    right.append(settingsWrap, fsBtn, siteBtn);
+    const popBtn = btn('popout', 'Pop out', () => { togglePopOut(a.video); show(); });
+    popBtn.hidden = !document.pictureInPictureEnabled || !a.video.requestPictureInPicture;
+    popBtn.style.display = popBtn.hidden ? 'none' : '';
+    right.append(settingsWrap, popBtn, fsBtn);
     row.append(left, center, right);
     bar.append(seekRow, row);
     root.append(surface, bar);
@@ -2062,6 +2233,7 @@
         const cc = a.captions();
         if (cc) kids.push(item('Captions', null, () => { cc.toggle(); setTimeout(drawMenu, 100); }, { role: 'menuitemcheckbox', switchOn: cc.on }));
         kids.push(item('Pause on Click', null, () => { clickToPause = !clickToPause; store.set('clickToPause', clickToPause); drawMenu(); }, { role: 'menuitemcheckbox', switchOn: clickToPause }));
+        kids.push(item(a.siteLabel, null, () => { toggleMenu(false); a.openSite(); a.pause(); }));
       } else if (page === 'quality') {
         kids.push(header('Quality'), ksEl('div', 'ks-menu__sep'));
         for (const q of [...a.qualities(), { value: 'auto', label: 'Auto' }]) {
@@ -2180,7 +2352,7 @@
       const data = () => mp.getVideoData() || {};
       const isLive = () => { const d = data(); return !!(d.isLive || d.isWindowedLive) || video.duration === Infinity; };
       const bar = mountControlsBar({
-        storeKey: 'dggYt', video, siteIcon: 'youtube', siteLabel: 'Watch on YouTube',
+        storeKey: 'dggYt', video, siteLabel: 'Watch on YouTube',
         css: `
           html:not(.ks-native) #player-control-overlay, html:not(.ks-native) #player-controls,
           html:not(.ks-native) #bottom-sheet-wrapper, html:not(.ks-native) .ytp-unmute,
@@ -2216,7 +2388,7 @@
         cap = cmd.cap;
         mp.setPlaybackQualityRange(cap === 'low' ? 'large' : 'auto', cap === 'low' ? 'large' : 'auto');
       });
-      setInterval(() => report({ platform: 'youtube', quality: QUALITY[mp.getPlaybackQuality()] || mp.getPlaybackQuality(), capped: cap === 'low' }), 1000);
+      setInterval(() => report({ platform: 'youtube', quality: QUALITY[mp.getPlaybackQuality()] || mp.getPlaybackQuality(), capped: cap === 'low', popped: poppedOut(video) }), 1000);
     };
     start();
   }
@@ -2245,6 +2417,28 @@
     return null;
   }
 
+  // Kick keeps its own controls, so it only gets a pop-out button: at the right edge, halfway up,
+  // clear of Kick's own, and only while the pointer is moving.
+  function kickPopOut(getVideo) {
+    if (!document.pictureInPictureEnabled) return;
+    const { ksSvg, ksEl, KS_CSS } = ksKit();
+    const st = document.createElement('style');
+    st.textContent = `${KS_CSS} .ks-pop { position: fixed; right: 8px; top: calc(50% - 16px); z-index: 2147483000; height: 32px; background: #18191b; border: 1px solid #363a3f; opacity: 0; pointer-events: none; }
+      .ks-pop--on { opacity: 1; pointer-events: auto; }`;
+    document.head.appendChild(st);
+    const b = ksEl('button', 'ks-btn ks-pop');
+    b.type = 'button';
+    b.title = 'Pop out';
+    b.setAttribute('aria-label', 'Pop out');
+    b.appendChild(ksSvg('popout', 16));
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); const v = getVideo(); if (v) togglePopOut(v); });
+    document.body.appendChild(b);
+    let timer = 0;
+    const off = () => b.classList.remove('ks-pop--on');
+    document.addEventListener('mousemove', () => { b.classList.add('ks-pop--on'); clearTimeout(timer); timer = setTimeout(off, 2500); });
+    document.addEventListener('mouseleave', off);
+  }
+
   function ivsPlayerControls(platform) {
     const dgg = embeddedOnDgg();
     if (!dgg) return;
@@ -2260,7 +2454,7 @@
         const channel = params.get('channel');
         const vod = params.get('video');
         bar = mountControlsBar({
-          storeKey: 'dggTw', video, siteIcon: 'twitch', siteLabel: 'Watch on Twitch',
+          storeKey: 'dggTw', video, siteLabel: 'Watch on Twitch',
           // Twitch draws everything over the video in .video-player__overlay: hide it, except its
           // offline panel (shown with native mode anyway).
           css: `html:not(.ks-native) .video-player__overlay > *:not(.offline-embeds) { display: none !important; }`,
@@ -2283,6 +2477,7 @@
           native: () => !!document.querySelector('[data-a-target="video-ad-label"], [data-a-target="video-ad-countdown"], .offline-embeds, [data-a-target*="content-classification"], [data-a-target*="mature"]'),
         });
       }
+      if (platform === 'kick') kickPopOut(() => (core.getHTMLVideoElement && core.getHTMLVideoElement()) || document.querySelector('video'));
       // Grid commands: mute, volume, and a 480p limit for small tiles (only while quality is Auto).
       let cap = 'none';
       const applyCap = () => {
@@ -2310,7 +2505,7 @@
         const qs = qualities();
         if (qs.length !== lastCount) { lastCount = qs.length; applyCap(); } // qualities appear once playback starts
         const q = core.getQuality() || {};
-        report({ platform, muted: core.isMuted(), volume: Math.round(core.getVolume() * 100), quality: q.name || '', height: q.height || 0, capped: cap === 'low' && qs.length > 0 });
+        report({ platform, muted: core.isMuted(), volume: Math.round(core.getVolume() * 100), quality: q.name || '', height: q.height || 0, capped: cap === 'low' && qs.length > 0, popped: poppedOut(core.getHTMLVideoElement ? core.getHTMLVideoElement() : video) });
       }, 500);
     };
     start();
