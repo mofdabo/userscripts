@@ -92,7 +92,7 @@ const home = 'https://mdabo.me';
 const links = ['About', 'Dashboard', 'Blog', 'Projects', 'Games', 'Contact']
   .map((l) => `<a href="${home}/${l.toLowerCase()}">${l}</a>`).join('');
 const css = readFileSync(join(root, 'site', 'style.css'), 'utf8');
-const description = 'Userscripts for destiny.gg and friends. Install with Tampermonkey or Violentmonkey.';
+const description = 'Small scripts that add features to the websites I use. Install with Tampermonkey or Violentmonkey.';
 
 const html = `<!DOCTYPE html>
 <html lang="en">
@@ -141,7 +141,7 @@ ${css}  </style>
             <p class="eyebrow">Browser add-ons</p>
             <h1 class="display">Userscripts</h1>
           </div>
-          <p class="blurb">Small add-ons for destiny.gg and the sites around it. They update themselves once installed.</p>
+          <p class="blurb">Small scripts that add features to the websites I use. They update themselves once installed.</p>
         </div>
       </header>
       <div class="wrap scripts">
@@ -163,7 +163,7 @@ ${cards || '        <p>No scripts yet.</p>'}
     <div class="wrap">
       <div>
         <p class="display">M. Dabo</p>
-        <p>Unofficial. Not affiliated with destiny.gg.</p>
+        <p>Unofficial. Not affiliated with the sites these scripts run on.</p>
       </div>
       <nav class="links" aria-label="Footer">${links}</nav>
     </div>

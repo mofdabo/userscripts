@@ -80,7 +80,7 @@ h1 { font-size: clamp(2.75rem, 17vw, 5rem); }
 .actions { display: flex; flex-wrap: wrap; gap: .6rem; width: 100%; }
 .preview { display: grid; align-items: center; overflow: hidden; border-radius: 13px; background: #121311; color: #edece6; }
 .preview svg { display: block; width: 100%; height: auto; }
-.preview-name { align-items: end; min-height: 9rem; padding: 1.1rem 1.25rem; font-size: 2.5rem; background: linear-gradient(#22241f 1px, transparent 1px) 0 0 / 100% 24px; }
+.preview-name { align-items: end; min-height: 9rem; padding: 1.1rem 1.25rem; font-size: 2.5rem; background: linear-gradient(#22241f 1px, transparent 1px) 0 0 / 100% 24px #121311; }
 
 /* How to install */
 .band .wrap { padding-block: 2.5rem; }
