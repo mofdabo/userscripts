@@ -114,7 +114,9 @@ Some tests depend on what's live at the time. They pick live Kick and Twitch cha
 
 ## Userscripts site
 
-`site/build.mjs` builds a small install page into `_site/`: every `*.user.js` at the top of the repo or in `scripts/` gets a card with an Install button, and the published copy gets `@downloadURL`/`@updateURL` pointing at the site so installs update themselves. Bump `@version` when you change a script, or Tampermonkey won't pick up the update. `.github/workflows/pages.yml` publishes it to GitHub Pages on every push to `main`. To add another script, drop its `.user.js` file in `scripts/`.
+`site/build.mjs` builds a small install page into `_site/`: every `*.user.js` at the top of the repo or in `scripts/` gets a card with an Install button, and the published copy gets `@downloadURL`/`@updateURL` pointing at the site so installs update themselves. Bump `@version` when you change a script, or Tampermonkey won't pick up the update. `.github/workflows/pages.yml` publishes it to GitHub Pages on every push to `main`. To add another script, drop its `.user.js` file in `scripts/`. For a drawing on its card, add `site/previews/<script name>.svg`.
+
+The page matches [mdabo.me](https://mdabo.me): its colors, type and shapes are in `site/style.css`, and the fonts, logo and icon are in `site/assets/`.
 
 ```bash
 node site/build.mjs   # then open _site/index.html
