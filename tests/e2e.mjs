@@ -134,11 +134,10 @@ const state = () => page.evaluate(() => {
     compact: t.classList.contains('dggm-tile--compact'),
     tiny: t.classList.contains('dggm-tile--tiny'),
     name: t.querySelector('.dggm-info__name-text')?.textContent,
-    meta: t.querySelector('.dggm-info__meta')?.textContent,
   }));
   const native = document.querySelector('#embed > iframe.embed-frame');
   const g = (window.dggMulti.root || document).querySelector('.dggm-grid');
-  const btn = (txt) => [...document.querySelectorAll('.dggm-page-btn')].find((b) => b.textContent.includes(txt));
+  const btn = (txt) => [...document.querySelectorAll('.dggm-page-btn')].find((b) => b.title.includes(txt));
   return {
     list: window.dggMulti.list,
     tiles,
@@ -146,10 +145,9 @@ const state = () => page.evaluate(() => {
     native: native ? native.getAttribute('src') : null,
     active: document.getElementById('embed').classList.contains('dggm-active'),
     gridCols: g?.style.gridTemplateColumns, gridRows: g?.style.gridTemplateRows,
-    singleShown: btn('Exit Grid') ? btn('Exit Grid').style.display !== 'none' : null,
-    count: (() => { const c = document.querySelector('.dggm-count'); return c && c.style.display !== 'none' ? c.textContent : null; })(),
+    singleShown: btn('Exit grid') ? btn('Exit grid').style.display !== 'none' : null,
     labels: Object.fromEntries([...(window.dggMulti.root || document).querySelectorAll('.dggm-tile')].map((t) => [t.dataset.key,
-      [...t.querySelectorAll('.dggm-bar__right button')].filter((b) => !b.hidden && getComputedStyle(b).display !== 'none').map((b) => b.querySelector('.dggm-btn-text')?.textContent || b.getAttribute('aria-label'))])),
+      [...t.querySelectorAll('.dggm-bar__right button')].filter((b) => !b.hidden && getComputedStyle(b).display !== 'none').map((b) => b.getAttribute('aria-label'))])),
     sliders: Object.fromEntries([...(window.dggMulti.root || document).querySelectorAll('.dggm-tile')].map((t) => [t.dataset.key, !t.querySelector('.dggm-slider').hidden])),
     focus: (() => { const g2 = (window.dggMulti.root || document).querySelector('.dggm-grid'); if (!g2 || !/3fr/.test(g2.style.gridTemplateColumns + g2.style.gridTemplateRows)) return null;
       return [...(window.dggMulti.root || document).querySelectorAll('.dggm-tile')].find((t) => t.style.gridRow === '1 / -1' || t.style.gridColumn === '1 / -1')?.dataset.key ?? null; })(),
@@ -176,7 +174,7 @@ async function openBar(key) {
   await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2, { steps: 3 });
   await until(() => page.locator(`.dggm-tile[data-key="${key}"] .dggm-bar`).evaluate((b) => getComputedStyle(b).opacity === '1'), `bar for ${key} opens`, 2000);
 }
-const tileBtn = (key, kind) => page.locator(`.dggm-tile[data-key="${key}"] ${{ audio: '.dggm-btn-audio', focus: '.dggm-btn-focus', main: '.dggm-btn-main', remove: '.dggm-icon-btn--remove', slider: '.dggm-slider' }[kind]}`);
+const tileBtn = (key, kind) => page.locator(`.dggm-tile[data-key="${key}"] ${{ audio: '.dggm-handle', focus: '.dggm-btn-focus', remove: '.dggm-icon-btn--remove', slider: '.dggm-slider' }[kind]}`);
 async function clickTileBtn(key, kind) { await openBar(key); await tileBtn(key, kind).click(); }
 // Snapshot of the tile players: each iframe gets a permanent tag (to spot recreated players) and
 // we record its current address (to spot reloads). Compare two snapshots with `reloaded`.
@@ -188,7 +186,8 @@ const tileIds = () => page.evaluate(() => [...(window.dggMulti.root || document)
 // Keys whose player was recreated or reloaded between two snapshots (only keys present in both).
 const reloaded = (before, after) => after.filter((a) => { const b = before.find((x) => x.key === a.key); return b && (b.id !== a.id || b.src !== a.src); }).map((a) => a.key).sort();
 const toastShown = (text) => until(() => page.evaluate((t) => [...document.querySelectorAll('.dggm-toast')].some((e) => e.textContent.includes(t)), text), `toast "${text}"`, 3000);
-const pageBtn = (txt) => page.locator('.dggm-page-btn', { hasText: txt });
+// Add Stream has a label; the others are icons named by their tooltip.
+const pageBtn = (txt) => (txt === 'Add Stream' ? page.locator('.dggm-page-btn', { hasText: txt }) : page.locator(`.dggm-page-btn[title^="${txt}"]`));
 const isMuted = (src) => /[?&](muted=true|mute=1)/.test(src);
 
 // ======================================================================
@@ -236,14 +235,9 @@ await test('Shift+click adds the stream next to the current one', async () => {
   assert(isMuted(s.tiles[1].src) && !s.tiles[1].audio, 'second stream muted');
   eq(s.tiles[1].src, 'https://player.twitch.tv/?channel=xqc&parent=www.destiny.gg&parent=stage.destiny.gg&muted=true', 'twitch src');
   assert(s.singleShown, 'Exit Grid visible while grid is up');
-  eq(s.count, '2/4', 'Add Stream shows how many streams are in the grid');
   eq([s.gridCols, s.gridRows], ['1fr 1fr', '1fr'], '2 streams side by side');
-  eq(s.tiles.map((t) => [t.name.toLowerCase(), t.meta]), [['destiny', 'Kick'], ['xqc', 'Twitch']], 'channel info in the bars');
-  eq(s.labels, { 'kick/destiny': ['Listening', 'Enlarge', 'Remove from grid'], 'twitch/xqc': ['Listen', 'Enlarge', 'Main', 'Remove from grid'] }, 'buttons say what they do (Main only on non-main streams)');
-  await toastShown('Added');
-  const toastBox = await page.evaluate(() => { const t = document.querySelector('.dggm-toast'); if (!t) return null; const r = t.getBoundingClientRect();
-    return { top: Math.round(r.top), centre: Math.round(r.left + r.width / 2), vw: innerWidth, inGrid: !!t.closest('#embed') }; });
-  if (toastBox) eq([toastBox.top, Math.abs(toastBox.centre - toastBox.vw / 2) <= 1, toastBox.inGrid], [16, true, false], 'toast at the top centre of the window (where the site shows its own), not over a player');
+  eq(s.tiles.map((t) => t.name.toLowerCase()), ['destiny', 'xqc'], 'channel names in the bars');
+  eq(s.labels, { 'kick/destiny': ['Enlarge (F)', 'Remove'], 'twitch/xqc': ['Enlarge', 'Remove'] }, 'each bar has only Enlarge and Remove');
 });
 
 await test('chat marks embed links already in the grid, and says how to add the rest', async () => {
@@ -266,7 +260,6 @@ await test('top tab shows who has sound and opens the bar along the top, off the
   await page.mouse.move(5, 5);
   eq(await opacity(), '1', 'bar peeks right after the stream is added');
   await until(async () => (await opacity()) === '0', 'bar hides after the peek', 5000);
-  // Let the cross-origin players finish loading, which is when :hover on the tile stops working.
   await sleep(4000);
   const handles = await page.$$eval('.dggm-handle', (hs) => hs.map((h) => ({
     key: h.closest('.dggm-tile').dataset.key, opacity: getComputedStyle(h).opacity, color: getComputedStyle(h).color,
@@ -304,16 +297,16 @@ await test('top tab shows who has sound and opens the bar along the top, off the
   });
   eq([st.bg, st.border, st.bw, st.radius], ['rgb(24, 25, 27)', 'rgb(54, 58, 63)', '1px', '8px'], 'bar surface/border/radius (libstiny tokens)');
   assert(/JetBrains Mono/.test(st.mono) && st.weight === '700', `channel name in bold mono, got ${st.mono} ${st.weight}`);
-  const listenBtn = tileBtn('twitch/xqc', 'audio');
-  await listenBtn.hover();
+  const bigBtn = tileBtn('twitch/xqc', 'focus');
+  await bigBtn.hover();
   await until(() => bar.evaluate((b) => getComputedStyle(b, '::after').opacity === '1'), 'tooltip appears', 2000);
   const tip = await bar.evaluate((b) => { const c = getComputedStyle(b, '::after'); const r = b.getBoundingClientRect();
     return { text: c.content, colors: [c.backgroundColor, c.color], insideBar: parseFloat(c.width) <= r.width + 0.5 }; });
-  eq(tip, { text: '"Hear this stream instead, muting the other (key 2)"', colors: ['rgb(237, 238, 240)', 'rgb(17, 17, 19)'], insideBar: true },
-    'tooltip explains the hovered button and its key, in kickstiny colours, kept within the bar\'s width');
-  await until(() => listenBtn.evaluate((b) => getComputedStyle(b).backgroundColor === 'rgb(46, 49, 53)'), 'hover fill finishes its 150ms fade', 2000).catch(() => {});
-  const look = await listenBtn.evaluate((b) => [getComputedStyle(b).backgroundColor, getComputedStyle(b).color, getComputedStyle(b).height]);
-  eq(look, ['rgb(46, 49, 53)', 'rgb(237, 238, 240)', '32px'], 'labelled button: hover fill #2e3135, full-strength text, small button height');
+  eq(tip, { text: '"Enlarge"', colors: ['rgb(237, 238, 240)', 'rgb(17, 17, 19)'], insideBar: true },
+    'tooltip names the hovered button, in kickstiny colours, kept within the bar\'s width');
+  await until(() => bigBtn.evaluate((b) => getComputedStyle(b).backgroundColor === 'rgb(46, 49, 53)'), 'hover fill finishes its 150ms fade', 2000).catch(() => {});
+  const look = await bigBtn.evaluate((b) => [getComputedStyle(b).backgroundColor, getComputedStyle(b).color, getComputedStyle(b).height]);
+  eq(look, ['rgb(46, 49, 53)', 'rgb(237, 238, 240)', '32px'], 'bar button: hover fill #2e3135, full-strength text, small button height');
   const remove = tileBtn('twitch/xqc', 'remove');
   await remove.hover();
   await until(() => remove.evaluate((b) => getComputedStyle(b).color === 'rgb(229, 72, 77)'), 'remove turns red on hover', 2000);
@@ -364,7 +357,6 @@ await test('Add Stream popover: paste a link, inline errors, styled like the sit
   eq(s.tiles.map((t) => [t.col, t.row]), [['1', '1'], ['2', '1'], ['1', '2'], ['2', '2']], '2x2 placement');
   const fit = await page.evaluate(() => [...window.dggMulti.root.querySelectorAll('.dggm-bar__right')].every((r) => r.scrollWidth <= r.clientWidth + 1));
   assert(fit, 'every bar\'s buttons fit their (smaller) tiles');
-  eq(s.count, '4/4', 'counter shows the grid is full');
   const fits = await page.$$eval('.dggm-tile', (ts) => ts.every((t) => t.querySelector('.dggm-bar').offsetWidth <= t.clientWidth - 4));
   assert(fits, 'every bar fits inside its tile');
 });
@@ -404,8 +396,7 @@ await test('Kick without its in-player script falls back to reloading: only thos
   const after = await tileIds();
   const changed = reloaded(before, after);
   eq(changed, ['kick/destiny', 'kick/itspagi'], 'only the two affected players reloaded');
-  eq([s.labels['kick/itspagi'][0], s.labels['kick/destiny'][0]], ['Listening', 'Listen'], 'button text follows the sound');
-  eq(await tileBtn('kick/itspagi', 'audio').getAttribute('aria-pressed'), 'true', 'Listening is shown as pressed');
+  eq(await tileBtn('kick/itspagi', 'audio').getAttribute('aria-pressed'), 'true', 'the tab is shown as pressed');
   const handleIcons = await page.$$eval('.dggm-handle', (hs) => hs.map((h) => [h.closest('.dggm-tile').dataset.key, h.querySelectorAll('line').length ? 'muted' : 'sound']));
   eq(handleIcons.filter(([, i]) => i === 'sound').map(([k]) => k), ['kick/itspagi'], 'corner speaker moved to the stream you hear');
   eq(s.sliders['kick/itspagi'], false, 'no volume slider where the player cannot take one');
@@ -452,33 +443,32 @@ await test('focus makes one stream big; clicking again restores the grid', async
     ['kick/destiny', '2', '1'], ['twitch/xqc', '2', '2'], ['kick/itspagi', '2', '3'], ['youtube/dQw4w9WgXcQ', '1', '1 / -1'],
   ], 'focused stream spans the left column');
   eq((await tileIds()).map((t) => t.id), before.map((t) => t.id), 'no player recreated by focusing');
-  eq(s.labels['youtube/dQw4w9WgXcQ'][1], 'Shrink', 'focused stream offers Shrink');
+  eq(s.tiles.find((t) => t.audio)?.key, 'youtube/dQw4w9WgXcQ', 'the sound follows the big stream');
+  eq(s.labels['youtube/dQw4w9WgXcQ'][0], 'Shrink (F)', 'focused stream offers Shrink');
   await sleep(300);
   const small = await page.$$eval('.dggm-tile', (ts) => ts.filter((t) => t.dataset.key !== 'youtube/dQw4w9WgXcQ').map((t) => ({
-    narrow: t.classList.contains('dggm-tile--narrow'),
-    textShown: [...t.querySelectorAll('.dggm-btn-text')].some((x) => getComputedStyle(x).display !== 'none'),
     named: [...t.querySelectorAll('.dggm-bar__right button')].every((b) => b.getAttribute('aria-label') && b.dataset.tip),
   })));
-  assert(small.every((x) => x.narrow && !x.textShown && x.named), `small side tiles go icon-only but keep tooltips: ${JSON.stringify(small)}`);
+  assert(small.every((x) => x.named), `every icon button has a tooltip and a name: ${JSON.stringify(small)}`);
   await clickTileBtn('youtube/dQw4w9WgXcQ', 'focus');
   s = await state();
   eq([s.gridCols, s.gridRows], ['1fr 1fr', '1fr 1fr'], 'back to 2x2');
   await clickTileBtn('youtube/dQw4w9WgXcQ', 'focus'); // leave focused for the persistence test
 });
 
-await test('Main moves a stream to slot 1 and the page title follows, without reloading', async () => {
+await test('main() moves a stream to slot 1 with the sound, and the page title follows', async () => {
   const before = await tileIds();
-  await clickTileBtn('kick/itspagi', 'main');
+  await page.evaluate(() => window.dggMulti.main('kick/itspagi'));
   let s = await state();
   eq(s.list, ['kick/itspagi', 'kick/destiny', 'twitch/xqc', 'youtube/dQw4w9WgXcQ'], 'itspagi is now slot 1');
   eq(s.hash, '#kick/itspagi', 'address follows the main stream');
   await until(async () => /itspagi/i.test((await state()).title || ''), 'site title shows the main stream', 8000);
-  eq(reloaded(before, await tileIds()), [], 'no player reloaded');
+  eq(s.tiles.find((t) => t.audio)?.key, 'kick/itspagi', 'the sound follows the main stream');
+  eq(reloaded(before, await tileIds()).filter((k) => !k.startsWith('kick/')), [], 'no player reloaded, except Kick without its in-player script');
   await sleep(1500);
   const outside = await page.$$eval('#embed > iframe.embed-frame', (fs) => fs.map((f) => f.getAttribute('src')));
   assert(outside.every((x) => !x || x === 'about:blank'), `site player stays silent after the re-route, got ${outside}`);
-  eq(s.labels['kick/itspagi'].includes('Main'), false, 'no Main button on the main stream');
-  await page.evaluate(() => { window.dggMulti.main('twitch/xqc'); window.dggMulti.main('kick/destiny'); }); // restore order for the following tests
+  await page.evaluate(() => { window.dggMulti.main('twitch/xqc'); window.dggMulti.main('kick/destiny'); window.dggMulti.audio('twitch/xqc'); }); // restore order and sound for the following tests
   s = await state();
   eq(s.list, ['kick/destiny', 'twitch/xqc', 'kick/itspagi', 'youtube/dQw4w9WgXcQ'], 'order restored');
 });
@@ -517,6 +507,7 @@ await test('normal click on an embed link while the grid is up replaces stream 1
   eq(reloaded(before, kept), [], 'other players untouched');
   const outside = await page.$$eval('#embed > iframe.embed-frame', (fs) => fs.map((f) => f.getAttribute('src')));
   assert(outside.every((x) => !x || x === 'about:blank'), `site player stays blank, got ${outside}`);
+  await toastShown('Replaced');
 });
 
 await test('removing streams; dropping to one hands back to the site player', async () => {
@@ -541,7 +532,7 @@ await test('Exit Grid button returns to the focused stream', async () => {
   await (await chatLink('kick/destiny')).click({ modifiers: ['Shift'] });
   await until(async () => (await state()).tiles.length === 3, '3 tiles');
   await clickTileBtn('twitch/xqc', 'focus');
-  await pageBtn('Exit Grid').click();
+  await pageBtn('Exit grid').click();
   await until(async () => /player\.twitch\.tv\/\?channel=xqc/.test((await state()).native || ''), 'site player shows xqc', 10000);
   const s = await state();
   eq([s.list, s.active, s.hash], [[], false, '#twitch/xqc'], 'single view on the focused stream');
@@ -555,7 +546,6 @@ await test('keyboard: 1–4 pick the sound, F enlarges it, Esc exits; ignored wh
   await focusPage();
   await page.keyboard.press('3');
   await until(async () => (await state()).tiles.find((t) => t.audio)?.key === 'youtube/dQw4w9WgXcQ', '3 → sound on stream 3');
-  await toastShown('Listening to');
   await page.keyboard.press('2');
   await until(async () => (await state()).tiles.find((t) => t.audio)?.key === 'kick/destiny', '2 → sound on stream 2');
   await page.keyboard.press('f');
@@ -619,8 +609,8 @@ await test('an offline Twitch channel gets an "Offline" label on its corner chip
   await page.evaluate(() => window.dggMulti.add('twitch/twitchdev'));
   const ok = await until(() => page.locator('.dggm-tile[data-key="twitch/twitchdev"]').evaluate((t) => t.classList.contains('dggm-tile--offline')).catch(() => false), 'Twitch reports the channel offline', 20000);
   assert(ok, 'offline');
-  const chip = await page.locator('.dggm-tile[data-key="twitch/twitchdev"] .dggm-handle').evaluate((h) => ({ text: h.textContent.trim(), title: h.title, card: getComputedStyle(h.closest('.dggm-tile').querySelector('.dggm-status')).display }));
-  eq(chip, { text: 'Offline', title: 'twitchdev is offline', card: 'none' }, 'chip says Offline; no card over the player\'s own offline screen');
+  const chip = await page.locator('.dggm-tile[data-key="twitch/twitchdev"] .dggm-handle').evaluate((h) => ({ text: h.textContent.trim(), title: h.getAttribute('aria-label'), card: getComputedStyle(h.closest('.dggm-tile').querySelector('.dggm-status')).display }));
+  eq(chip, { text: 'Offline', title: 'Hear stream 2, twitchdev (offline)', card: 'none' }, 'chip says Offline; no card over the player\'s own offline screen');
   await page.evaluate(() => window.dggMulti.clear());
 });
 
@@ -657,7 +647,7 @@ await test('no #stream in the address (Destiny live, or hosting): the stream on 
     await toastShown('Already in the grid');
     eq((await state()).list.length, 2, 'and it still cannot be added twice once the grid is up');
   }
-  await pageBtn('Exit Grid').click();
+  await pageBtn('Exit grid').click();
   await until(async () => { const n = (await state()).native; return n && base(n) === base(native); }, 'back to that stream in the site\'s player', 10000);
   s = await state();
   eq([s.list, s.active], [[], false], 'grid closed');
@@ -747,7 +737,7 @@ await test('leaving Cinema Mode restores the normal layout (player + controls ro
   eq(b.grid, b.embed, 'grid still covers the player');
   // and Cinema Mode entered while the grid is up, then the grid closed inside it
   await toggleTheater();
-  await pageBtn('Exit Grid').evaluate((e) => e.click()); // controls row is hidden in theater; use the button directly
+  await pageBtn('Exit grid').evaluate((e) => e.click()); // controls row is hidden in theater; use the button directly
   await until(async () => /player\.(twitch|kick)/.test((await state()).native || ''), 'site player back', 10000);
   assertTheaterBox(await layoutBoxes(), 'after Exit Grid in theater');
   await toggleTheater();
@@ -791,9 +781,9 @@ await test('YouTube embeds get kickstiny-style controls instead of YouTube\'s', 
   eq([look.btnH, look.nameFont, look.nameSize], ['40px', 'JetBrains Mono', '14.08px'], 'kickstiny button size and channel font (libstiny mono-200: .88rem)');
   eq(look.name, 'Rick Astley', 'channel name shown');
   assert(look.seekShown, 'videos get a seek bar');
-  eq(look.buttons, ['Pause (Space)', 'Mute (M)', 'Settings', 'Fullscreen (F)', 'Watch on YouTube'], 'kickstiny\'s buttons, YouTube in place of the Kick button');
+  eq(look.buttons, ['Pause (Space)', 'Mute (M)', 'Settings', 'Pop out', 'Fullscreen (F)'], 'kickstiny\'s buttons, plus Pop out');
   // tooltips stay inside the player, including the left-most and right-most buttons
-  for (const label of ['Pause (Space)', 'Watch on YouTube']) {
+  for (const label of ['Pause (Space)', 'Fullscreen (F)']) {
     await page.frameLocator('#embed iframe.embed-frame').locator(`.ks-btn[aria-label="${label}"]`).hover();
     await sleep(250);
     const inside = await f.evaluate((label) => { const b = document.querySelector(`.ks-btn[aria-label="${label}"]`); const a = getComputedStyle(b, '::after'); const r = b.getBoundingClientRect();
@@ -961,8 +951,8 @@ await test('small streams are limited to 480p; the stream you hear gets full qua
 await test('picture in picture: stream 1 fills the player, the others float in small windows', async () => {
   const n = (await state()).list.length;
   assert(n >= 2, 'a grid is up');
-  await pageBtn('Picture in Picture').click();
-  eq(await pageBtn('Picture in Picture').getAttribute('aria-pressed'), 'true', 'button shows it is on');
+  await pageBtn('Floating layout').click();
+  eq(await pageBtn('Floating layout').getAttribute('aria-pressed'), 'true', 'button shows it is on');
   eq(await page.evaluate(() => JSON.parse(localStorage.getItem('dggMulti.layout'))), 'pip', 'remembered');
   const m = await page.evaluate(() => {
     const r = (e) => { const b = e.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; };
@@ -976,13 +966,13 @@ await test('picture in picture: stream 1 fills the player, the others float in s
     assert(s.w < m.g.w * 0.3 && Math.abs(s.w / s.h - 16 / 9) < 0.05, `${s.key}: a small 16:9 window`);
     assert(s.x + s.w <= m.g.x + m.g.w && s.y >= m.g.y && s.y + s.h <= m.g.y + m.g.h - 40, `${s.key}: inside the player, above its bottom controls`);
   }
-  assert(m.tiles.every((t) => !t.focusShown), 'Enlarge is hidden (Main makes a stream big here)');
+  eq(m.tiles.filter((t) => !t.focusShown).map((t) => t.key), [m.list[0]], 'Enlarge on every small window, not on the big stream');
   await focusPage();
   const listenTo = m.list[1];
   await page.evaluate((k) => window.dggMulti.audio(k), listenTo);
   await page.keyboard.press('f');
   await until(async () => (await state()).list[0] === listenTo, 'F makes the stream you hear the big one');
-  await pageBtn('Picture in Picture').click();
+  await pageBtn('Floating layout').click();
   eq((await state()).gridCols !== '', true, 'back to the grid');
 });
 
@@ -1006,15 +996,16 @@ await test('drag a stream\'s tab onto another stream to swap places', async () =
   const tab2 = await page.locator(`.dggm-tile[data-key="${b}"] .dggm-handle`).boundingBox();
   await page.mouse.click(tab2.x + tab2.width / 2, tab2.y + tab2.height / 2);
   eq((await state()).list, after, 'clicking the tab does not move anything');
+  eq((await state()).tiles.find((t) => t.audio)?.key, b, 'clicking the tab moves the sound');
   await page.mouse.move(5, 5);
 });
 
-await test('Cinema Mode: stream 1\'s bar carries Add, Picture in Picture and Exit (the site hides its button row there)', async () => {
+await test('Cinema Mode: stream 1\'s bar carries the grid\'s buttons (the site hides its button row there)', async () => {
   const k = (await state()).list[0];
   const shown = () => page.evaluate((k) => [...window.dggMulti.root.querySelectorAll(`.dggm-tile[data-key="${k}"] .dggm-btn-theater`)].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.getAttribute('aria-label')), k);
   eq(await shown(), [], 'not on the bar outside Cinema Mode');
   await toggleTheater();
-  eq(await shown(), ['Add a stream', 'Picture in Picture', 'Exit grid (Esc twice)'], 'on stream 1\'s bar in Cinema Mode');
+  eq(await shown(), ['Add a stream', 'Floating layout', 'Fullscreen grid (Shift+F)', 'Exit grid (Esc twice)'], 'on stream 1\'s bar in Cinema Mode');
   for (const other of (await state()).list.slice(1)) eq(await page.evaluate((o) => [...window.dggMulti.root.querySelectorAll(`.dggm-tile[data-key="${o}"] .dggm-btn-theater`)].filter((b) => getComputedStyle(b).display !== 'none').length, other), 0, 'not on the other streams\' bars');
   await openBar(k);
   await page.locator(`.dggm-tile[data-key="${k}"] .dggm-btn-theater[aria-label="Add a stream"]`).click();
@@ -1045,7 +1036,7 @@ await test('Twitch players get kickstiny-style controls in place of Twitch\'s', 
     buttons: [...document.querySelectorAll('.ks-btn')].map((x) => x.getAttribute('aria-label')),
   }));
   eq(info.name, ch, 'channel name shown');
-  eq(info.buttons, ['Pause (Space)', info.buttons[1], 'Settings', 'Fullscreen (F)', 'Watch on Twitch'], 'kickstiny\'s buttons, Twitch in place of the Kick button');
+  eq(info.buttons, ['Pause (Space)', info.buttons[1], 'Settings', 'Pop out', 'Fullscreen (F)'], 'kickstiny\'s buttons, plus Pop out');
   if (!playing) { console.log('      (an ad was still playing, so Twitch\'s own UI was showing; skipped the controls check)'); return; }
   eq(info.twitchControls, 'hidden', 'Twitch\'s own controls are hidden');
   const fl = page.frameLocator('#embed iframe.embed-frame');
@@ -1085,7 +1076,7 @@ await test('our buttons line up with the site\'s at desktop, narrow and phone wi
     });
     const where = `${w}x${h}`;
     eq(m.overflowX, 0, `${where}: no sideways scrolling`);
-    eq(m.ours.length, 3, `${where}: Add Stream, Picture in Picture and Exit Grid shown`);
+    eq(m.ours.length, 4, `${where}: Add Stream, layout, fullscreen and exit shown`);
     eq(m.column, false, `${where}: buttons laid out in a row, not a column`);
     assert(m.all.every((b) => b.y >= m.titleBottom), `${where}: every button sits under the title`);
     eq(Math.min(...m.all.map((b) => b.x)), m.titleLeft, `${where}: the row starts at the title's left edge`);
@@ -1118,7 +1109,12 @@ const barReport = () => page.evaluate(() => {
     bar.style.opacity = '1';
     const b = r(bar); const tb = r(t); const right = bar.querySelector('.dggm-bar__right');
     const out = { key: t.dataset.key, first: t.classList.contains('dggm-tile--first'),
-      inside: b.left >= tb.left - 1 && b.right <= tb.right + 1, overflow: right.scrollWidth > right.clientWidth + 1,
+      // a small window's bar may grow left over the big stream: it stays inside the player, ends at
+      // the window's right edge, and reaches back under the window's tab
+      inside: t.classList.contains('dggm-tile--pip')
+        ? b.left >= r(root.querySelector('.dggm-grid')).left - 1 && b.right <= tb.right + 1 && b.left <= r(t.querySelector('.dggm-handle')).left + 1
+        : b.left >= tb.left - 1 && b.right <= tb.right + 1,
+      overflow: right.scrollWidth > right.clientWidth + 1,
       // the main stream's bar keeps clear of the small windows when there's room beside them
       coveredBy: t.classList.contains('dggm-tile--main') && t.style.getPropertyValue('--dggm-bar-occ') ? wins.filter((w) => b.right > w.left && b.left < w.right && b.bottom > w.top && b.top < w.bottom).length : 0,
       grid: [...t.querySelectorAll('.dggm-btn-theater')].filter((x) => getComputedStyle(x).display !== 'none').map((x) => x.getAttribute('aria-label')) };
@@ -1129,7 +1125,7 @@ const barReport = () => page.evaluate(() => {
 const rowShown = () => page.evaluate(() => document.getElementById('control-buttons').getClientRects().length > 0);
 const togglePip = () => page.evaluate(() => document.querySelector('.dggm-page-btn[aria-pressed]').click());
 
-await test('zoomed in (short player): the site hides its button row, so stream 1\'s bar carries Add, Picture in Picture and Exit', async () => {
+await test('zoomed in (short player): the site hides its button row, so stream 1\'s bar carries the grid\'s buttons', async () => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await open('#twitch/xqc');
   await page.evaluate(() => { window.dggMulti.add('kick/destiny'); window.dggMulti.add('youtube/dQw4w9WgXcQ'); });
@@ -1139,17 +1135,17 @@ await test('zoomed in (short player): the site hides its button row, so stream 1
   eq(await rowShown(), false, 'the site hid its button row');
   const bars = await barReport();
   for (const b of bars) {
-    eq(b.grid, b.first ? ['Add a stream', 'Picture in Picture', 'Exit grid (Esc twice)'] : [], `${b.key}: grid buttons only on stream 1's bar`);
+    eq(b.grid, b.first ? ['Add a stream', 'Floating layout', 'Fullscreen grid (Shift+F)', 'Exit grid (Esc twice)'] : [], `${b.key}: grid buttons only on stream 1's bar`);
     assert(b.inside && !b.overflow, `${b.key}: bar fits its stream ${JSON.stringify(b)}`);
   }
   const k = bars.find((b) => b.first).key;
   await openBar(k);
-  await page.locator(`.dggm-tile[data-key="${k}"] .dggm-btn-theater[aria-label="Picture in Picture"]`).click();
+  await page.locator(`.dggm-tile[data-key="${k}"] .dggm-btn-theater[aria-label="Floating layout"]`).click();
   await until(() => page.evaluate(() => !!window.dggMulti.root.querySelector('.dggm-grid--pip')), 'Picture in Picture from the bar');
   await sleep(600);
   for (const b of await barReport()) assert(b.inside && !b.overflow && !b.coveredBy, `PiP: ${b.key} bar fits and isn't under the small windows ${JSON.stringify(b)}`);
   await openBar(k);
-  await page.locator(`.dggm-tile[data-key="${k}"] .dggm-btn-theater[aria-label="Picture in Picture"]`).click();
+  await page.locator(`.dggm-tile[data-key="${k}"] .dggm-btn-theater[aria-label="Floating layout"]`).click();
   await until(() => page.evaluate(() => !window.dggMulti.root.querySelector('.dggm-grid--pip')), 'back to the grid');
   await page.mouse.move(5, 5);
 });
@@ -1163,7 +1159,7 @@ await test('every stream\'s bar fits at 67%–200% zoom, grid and picture in pic
     for (const pip of [false, true]) {
       for (const b of await barReport()) {
         assert(b.inside && !b.overflow && !b.coveredBy, `${where}${pip ? ' PiP' : ''}: ${b.key} bar fits ${JSON.stringify(b)}`);
-        eq(b.grid.length, !shown && b.first ? 3 : 0, `${where}: Add/PiP/Exit on the bar only when the site's row is hidden`);
+        eq(b.grid.length, !shown && b.first ? 4 : 0, `${where}: Add/PiP/Exit on the bar only when the site's row is hidden`);
       }
       await togglePip();
       await sleep(700);
@@ -1183,7 +1179,7 @@ await test('Cinema Mode on and off puts every stream back exactly where it was (
     await toggleTheater();
     await sleep(700);
     assert(await inside(), `${mode}: every stream inside the Cinema Mode player`);
-    eq((await barReport()).find((b) => b.first).grid.length, 3, `${mode}: stream 1's bar carries Add/PiP/Exit in Cinema Mode`);
+    eq((await barReport()).find((b) => b.first).grid.length, 4, `${mode}: stream 1's bar carries Add/PiP/Exit in Cinema Mode`);
     await toggleTheater();
     await sleep(700);
     eq(await boxes(), before, `${mode}: back out of Cinema Mode, every stream is where it was`);
@@ -1201,10 +1197,32 @@ await test('Remove and Exit Grid offer Undo; the tab shows the stream number', a
   await toastShown('Removed');
   await page.locator('.dggm-toast__action').click();
   await until(async () => (await state()).list.join() === before.join(), 'Undo puts the stream back in its place');
-  await pageBtn('Exit Grid').click();
+  await pageBtn('Exit grid').click();
   await toastShown('Grid closed');
   await page.locator('.dggm-toast__action').click();
   await until(async () => (await state()).list.join() === before.join() && (await state()).active, 'Undo brings the grid back');
+  await page.evaluate(() => window.dggMulti.clear());
+});
+
+await test('picture in picture: a small window\'s bar opens under its tab, with every button, over the big stream', async () => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.evaluate(() => { window.dggMulti.add('kick/destiny'); window.dggMulti.add('youtube/dQw4w9WgXcQ'); });
+  await until(async () => (await state()).list.length >= 3, '3 streams');
+  if (!(await page.evaluate(() => !!window.dggMulti.root.querySelector('.dggm-grid--pip')))) await togglePip();
+  await sleep(700);
+  const k = (await state()).list[1];
+  const hb = await page.locator(`.dggm-tile[data-key="${k}"] .dggm-handle`).boundingBox();
+  await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+  const tile = await page.locator(`.dggm-tile[data-key="${k}"]`).boundingBox();
+  const bar = page.locator(`.dggm-tile[data-key="${k}"] .dggm-bar`);
+  const bb = await bar.boundingBox();
+  assert(Math.abs(bb.x + bb.width - (tile.x + tile.width - 4)) <= 2 && bb.x < hb.x, `bar ends at the window's right edge and reaches under its tab: ${JSON.stringify({ bb, tile, hb })}`);
+  await page.mouse.move(hb.x + hb.width / 2, bb.y + bb.height / 2, { steps: 3 });
+  eq(await bar.evaluate((b) => getComputedStyle(b).opacity), '1', 'bar stays open while the pointer moves from the tab onto it');
+  const labels = await bar.evaluate((b) => [...b.querySelectorAll('button')].filter((x) => x.offsetParent).map((x) => x.getAttribute('aria-label')));
+  eq(labels, ['Enlarge', 'Hide small windows (H)', 'Remove'], 'buttons shown');
+  await page.mouse.move(5, 5);
+  await togglePip();
   await page.evaluate(() => window.dggMulti.clear());
 });
 
