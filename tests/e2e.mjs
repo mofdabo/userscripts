@@ -261,13 +261,17 @@ await test('top tab shows who has sound and opens the bar along the top, off the
   eq(await opacity(), '1', 'bar peeks right after the stream is added');
   await until(async () => (await opacity()) === '0', 'bar hides after the peek', 5000);
   await sleep(4000);
+  await until(() => page.$$eval('.dggm-handle', (hs) => hs.every((h) => getComputedStyle(h).opacity === '0')), 'the tabs fade while the mouse rests', 4000);
+  const over = await page.locator('.dggm-tile[data-key="twitch/xqc"]').boundingBox();
+  await page.mouse.move(over.x + 20, over.y + over.height - 20, { steps: 3 });
+  await sleep(400);
   const handles = await page.$$eval('.dggm-handle', (hs) => hs.map((h) => ({
     key: h.closest('.dggm-tile').dataset.key, opacity: getComputedStyle(h).opacity, color: getComputedStyle(h).color,
     icon: h.querySelectorAll('line').length ? 'muted' : 'sound' })));
   eq(handles, [
     { key: 'kick/destiny', opacity: '1', color: 'rgb(237, 238, 240)', icon: 'sound' },
     { key: 'twitch/xqc', opacity: '0.75', color: 'rgb(119, 123, 132)', icon: 'muted' },
-  ], 'handles are always visible: bright speaker on the stream you hear, dim muted icon on the rest');
+  ], 'moving over the streams shows them: bright speaker on the stream you hear, dim muted icon on the rest');
   const tileBox = await page.locator('.dggm-tile[data-key="twitch/xqc"]').boundingBox();
   const hit = await page.evaluate(([x, y]) => (window.dggMulti.root || document).elementFromPoint(x, y)?.tagName, [tileBox.x + tileBox.width / 2, tileBox.y + tileBox.height / 2]);
   eq(hit, 'IFRAME', 'centre of the tile is the player itself (still clickable)');
@@ -1035,7 +1039,7 @@ await test('Twitch players get kickstiny-style controls in place of Twitch\'s', 
     name: document.querySelector('.ks-info__name').textContent,
     buttons: [...document.querySelectorAll('.ks-btn')].map((x) => x.getAttribute('aria-label')),
   }));
-  eq(info.name, ch, 'channel name shown');
+  eq(info.name.toLowerCase(), ch.toLowerCase(), 'channel name shown');
   eq(info.buttons, ['Pause (Space)', info.buttons[1], 'Settings', 'Pop out', 'Fullscreen (F)'], 'kickstiny\'s buttons, plus Pop out');
   if (!playing) { console.log('      (an ad was still playing, so Twitch\'s own UI was showing; skipped the controls check)'); return; }
   eq(info.twitchControls, 'hidden', 'Twitch\'s own controls are hidden');

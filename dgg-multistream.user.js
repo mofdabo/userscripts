@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DGG Bigscreen Multi-Stream
 // @namespace    dgg-multistream
-// @version      1.6.0
+// @version      1.7.0
 // @description  Watch several embeds at once on destiny.gg/bigscreen. Shift+click embed links, or use Add Stream, to add streams to a grid.
 // @match        https://www.destiny.gg/bigscreen*
 // @match        https://destiny.gg/bigscreen*
@@ -230,6 +230,21 @@
     const origin = ORIGIN_OF[t.player.kind];
     if (w && origin) w.postMessage({ dggm: 1, cmd }, origin);
   }
+  // Kick's and Twitch's players don't say what's on, so tell this script's copy inside them the
+  // stream's name and title from the live feed.
+  function sendInfo(frame) {
+    const key = frame && frame.contentWindow && keyFromPlayerUrl(frame.src);
+    const origin = key && { kick: KICK_ORIGIN, twitch: TW_ORIGIN }[splitKey(key)[0]];
+    if (!origin) return;
+    const md = feedItem(key) || {};
+    const own = destinyLive().find((d) => d.key === key) || {};
+    const info = { name: md.displayName || own.name || '', title: md.title || own.title || '' };
+    if (info.name || info.title) frame.contentWindow.postMessage({ dggm: 1, info }, origin);
+  }
+  function sendInfoAll() {
+    if (!gridActive()) sendInfo(nativeFrame());
+    for (const t of tiles.values()) if (t.player.inFrame) sendInfo(t.frame);
+  }
   // Push this tile's wanted mute/volume to its player.
   // `retry` is a correction after the player didn't follow: it doesn't extend the check window,
   // so a player that keeps refusing (e.g. a browser blocking unmuted autoplay) isn't nagged forever.
@@ -279,6 +294,8 @@
   function onPlayerMessage(ev) {
     if (ev.origin === LINKERS_ORIGIN) return onLinkersMessage(ev);
     if (ev.origin !== YT_ORIGIN && ev.origin !== TW_ORIGIN && ev.origin !== KICK_ORIGIN) return;
+    const single = nativeFrame();
+    if (single && ev.source === single.contentWindow) { if (ev.data && ev.data.dggm === 1 && ev.data.state) sendInfo(single); return; }
     for (const [key, t] of tiles) {
       if (ev.source !== t.frame.contentWindow) continue;
       let d = ev.data;
@@ -287,6 +304,7 @@
       const p = t.player;
       const wasReady = p.ready;
       if (d.dggm === 1 && d.key) { listenTo(Number(d.key) - 1); return; } // 1-4 pressed inside the player
+      if (d.dggm === 1 && d.moved) { wakeTabs(); return; }
       const before = { ...p.reported };
       if (d.dggm === 1 && d.state) {
         // This script's copy inside the player: it takes commands and reports state.
@@ -295,7 +313,7 @@
         Object.assign(p.reported, d.state);
         if (p.kind === 'kick') p.ready = true;
         if (before.popped !== p.reported.popped) applyQuality(key);
-        if (first) { applyQuality(key, true); if (p.kind === 'kick') { applyAudio(key); updateTileState(); } }
+        if (first) { sendInfo(t.frame); applyQuality(key, true); if (p.kind === 'kick') { applyAudio(key); updateTileState(); } }
       } else if (p.kind === 'youtube') {
         p.ready = true;
         const info = d.info || {};
@@ -515,7 +533,7 @@
   .dggm-grid--pip > .dggm-tile--main { inset: 0; }
   .dggm-grid--pip > .dggm-tile--main .dggm-bar { z-index: 6; } /* above the small windows if it has to overlap them */
   /* Small windows round their corners on the player itself rather than clipping the window, so the
-     window's controls bar and tooltip can open wider than the window (over the big stream). */
+     window's tooltip can reach past its edge. */
   .dggm-tile--pip { z-index: 4; border-radius: .5rem;
     box-shadow: 0 8px 24px rgba(0, 0, 0, .55), 0 0 0 1px var(--dggm-border);
     transition: top 200ms var(--dggm-ease), left 200ms var(--dggm-ease), width 200ms var(--dggm-ease), height 200ms var(--dggm-ease); }
@@ -525,14 +543,8 @@
   .dggm-tile--pip::before, .dggm-tile--pip::after { border-radius: inherit; }
   /* The window you're using comes in front of the others (its tooltip may reach over the next one). */
   .dggm-tile--pip.dggm-tile--open, .dggm-tile--pip:has(:focus-visible), .dggm-tile--pip.dggm-tile--peek { z-index: 5; }
-  /* A small window's bar lines up with the window's right edge and grows to the left, over the big
-     stream, so it keeps its labels and doesn't cover the small picture. It always reaches back under
-     the tab, so the pointer can move from the tab onto it without falling onto the player. */
-  .dggm-tile--pip .dggm-bar { left: auto; right: .25rem; transform: none;
-    min-width: calc(50% + 1.625rem); max-width: var(--dggm-pip-room, calc(100% - .5rem)); }
-  .dggm-tile--pip .dggm-bar::after { left: auto; right: 0; transform: none; }
-  .dggm-tile--pip[data-corner$="l"] .dggm-bar { left: .25rem; right: auto; }
-  .dggm-tile--pip[data-corner$="l"] .dggm-bar::after { left: 0; right: auto; }
+  /* A small window's bar is only its buttons (its player names the stream), so it stays inside the window. */
+  .dggm-tile--pip .dggm-bar::after { max-width: max(100%, 8rem); }
   /* Resize grip, on the window corner that points at the middle of the player */
   .dggm-grip { display: none; position: absolute; z-index: 2; width: 1.5rem; height: 1.5rem; opacity: .55; touch-action: none; }
   .dggm-tile--pip .dggm-grip { display: block; }
@@ -558,12 +570,6 @@
   .dggm-corner { position: absolute; z-index: 6; box-sizing: border-box; pointer-events: none; border: 2px dashed rgba(237, 238, 240, .6);
     border-radius: .5rem; background: rgba(17, 17, 19, .35); }
   .dggm-corner--on { border: 2px solid var(--dggm-accent); background: rgba(0, 30, 60, .6); }
-  /* The stream you hear gets a thin light frame. Drawn above the player (an inset shadow on the
-     tile itself would sit under the iframe and never show), and never catches the pointer. */
-  .dggm-tile::before { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
-    box-shadow: inset 0 0 0 2px transparent; transition: box-shadow 200ms var(--dggm-ease); }
-  .dggm-grid:not(.dggm-grid--pip) > .dggm-tile--audio::before,
-  .dggm-tile--pip.dggm-tile--audio::before { box-shadow: inset 0 0 0 2px rgba(237, 238, 240, .55); }
 
   /* While a player loads: its name and a spinner, instead of a black box */
   .dggm-loading { position: absolute; inset: 0; z-index: 1; display: none; flex-direction: column; align-items: center; justify-content: center;
@@ -591,8 +597,7 @@
   .dggm-status__text small { display: block; color: var(--dggm-fg-subtle); font-weight: 500; font-size: .81rem;
     overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
-  /* Top tab: a small pull-down handle hanging from the middle of the tile's top edge. Always
-     visible; shows whether this stream has the sound, and is where the controls open from. Top
+  /* Top tab: a small pull-down handle hanging from the middle of the tile's top edge. Shows whether this stream has the sound, and is where the controls open from. Top
      centre keeps it off the picture and away from the corners, where players put their own badges
      (Twitch LIVE, Kick's HD link). Only the tab and the bar open the controls, never :hover on the
      tile: browsers do report that through the player's iframe, and the bar would then stay over
@@ -624,6 +629,9 @@
     box-shadow: inset 0 0 0 3px var(--dggm-accent); background: rgba(0, 30, 60, .6); }
   .dggm-tile--audio .dggm-handle { color: var(--dggm-fg); opacity: 1; }
   .dggm-handle:hover, .dggm-handle:focus-visible { opacity: 1; }
+  /* The tabs fade out when the mouse rests. They stay where they are, so pointing at the middle of a
+     stream's top edge always finds them, whatever its player tells us about the mouse. */
+  .dggm-grid--quiet > .dggm-tile:not(.dggm-tile--open, .dggm-tile--peek) > .dggm-handle:not(:hover, :focus-visible) { opacity: 0; transition-duration: 600ms; }
   .dggm-handle:focus-visible { outline: 2px solid var(--dggm-fg); outline-offset: -2px; }
 
   /* kickstiny .controls-bar, opening from the tab */
@@ -1114,8 +1122,6 @@
       t.el.classList.remove('dggm-tile--main', 'dggm-tile--pip');
       for (const prop of ['left', 'top', 'width', 'height']) t.el.style[prop] = '';
       t.el.style.removeProperty('--dggm-occ');
-      t.el.style.removeProperty('--dggm-pip-room');
-      t.pipRoom = 0;
       t.el.style.removeProperty('--dggm-bar-occ');
       t.el.style.removeProperty('--dggm-bar-shift');
       delete t.el.dataset.corner;
@@ -1139,9 +1145,6 @@
         if (c[1] === 'l') topL = Math.min(topL, y); else topR = Math.min(topR, y);
         t.el.dataset.corner = c;
         t.el.classList.add('dggm-tile--pip');
-        // Its bar can use the width from the window's outer edge to the player's far edge (less a margin).
-        t.pipRoom = Math.round(Math.max(w - 8, Math.min(W - 2 * m - 8, 480)));
-        t.el.style.setProperty('--dggm-pip-room', `${t.pipRoom}px`);
         Object.assign(t.el.style, { left: `${Math.round(c[1] === 'l' ? m : W - m - w)}px`, top: `${Math.round(y)}px`, width: `${Math.round(w)}px`, height: `${Math.round(h)}px` });
       });
       // Where small windows reach up to the top, centre the big stream's tab and bar in the space
@@ -1207,10 +1210,9 @@
         // occ: space taken by the small windows, which the bar keeps clear of.
         if (occ) t.el.style.setProperty('--dggm-bar-occ', `${occ}px`); else t.el.style.removeProperty('--dggm-bar-occ');
         if (occ && t.shift) t.el.style.setProperty('--dggm-bar-shift', `${t.shift}px`); else t.el.style.removeProperty('--dggm-bar-shift');
-        // the bar keeps .25rem from each edge; a small window's bar may grow left over the big stream
-        const room = t.pipRoom || t.el.clientWidth - occ - 8;
+        const room = t.el.clientWidth - occ - 8;
         const fits = () => t.bar.scrollWidth <= room && right.scrollWidth <= right.clientWidth + 1;
-        let step = 0;
+        let step = t.el.classList.contains('dggm-tile--pip') ? 1 : 0;
         const apply = () => BAR_STEPS.forEach((c, i) => c && t.el.classList.toggle(c, i <= step));
         apply();
         while (step < BAR_STEPS.length - 1 && !fits()) { step++; apply(); }
@@ -1285,7 +1287,7 @@
     status.className = 'dggm-status';
     status.innerHTML = '<div class="dggm-status__card"><span class="dggm-status__icon"></span><span class="dggm-status__text"></span></div>';
 
-    // Always-visible top tab: shows whether you hear this stream, click to hear it, point at it to
+    // The top tab: shows whether you hear this stream, click to hear it, point at it to
     // open the bar, drag it to move the stream.
     const handle = document.createElement('button');
     handle.type = 'button';
@@ -1345,6 +1347,16 @@
       t.left.title = d.full;
     }
     scheduleSize(); // a longer name may no longer fit
+  }
+
+  // Show the tabs, and let them fade once nothing has moved over the streams for a while. The page
+  // can't see the mouse inside a player, so this script's copy in there passes that on.
+  const TAB_REST = 4000;
+  let quietTimer = 0;
+  function wakeTabs() {
+    if (grid) grid.classList.remove('dggm-grid--quiet');
+    clearTimeout(quietTimer);
+    quietTimer = setTimeout(() => { if (grid) grid.classList.add('dggm-grid--quiet'); }, TAB_REST);
   }
 
   // Offline / blocked card. `kind` is 'offline', 'blocked' or null.
@@ -1428,6 +1440,7 @@
     applyAudio(prev);
     applyAudio(key);
     updateTileState();
+    wakeTabs();
     applyQualityAll(); // the stream you hear always gets full quality
   }
   const MAX_VOLUMES = 30; // remembered per stream; the oldest are forgotten
@@ -1453,6 +1466,7 @@
   }
   // Keys 1-4, on the page or inside a player.
   function listenTo(i) {
+    wakeTabs();
     const k = gridActive() && list[i];
     if (k) setAudio(k);
     return !!k;
@@ -1637,6 +1651,7 @@
       unhide.title = 'Show small windows (H)';
       unhide.innerHTML = `${icon('pip', 16)}<span class="dggm-unhide__count"></span>`;
       grid.append(unhide);
+      for (const n of ['pointermove', 'pointerover', 'pointerdown']) grid.addEventListener(n, wakeTabs);
       root.append(st, grid);
       e.appendChild(gridHost);
       tiles.clear();
@@ -1651,6 +1666,7 @@
     for (const k of list) if (!tiles.has(k)) grid.appendChild(makeTile(k).el);
     updateTileState();
     layout();
+    wakeTabs();
   }
 
   // Cinema Mode (the site's theater mode) hides its button row, and so does fullscreen; stream 1's
@@ -1668,6 +1684,7 @@
 
   function onFeed() {
     refreshTileInfo();
+    sendInfoAll();
     for (const k of tiles.keys()) refreshTileStatus(k);
     refreshPopover();
   }
@@ -1919,8 +1936,8 @@
   // Inside the players (YouTube, Twitch, Kick embeds on destiny.gg)
   // ======================================================================
   // The same script also runs inside player frames that sit on destiny.gg:
-  //  - YouTube and Twitch get kickstiny-style controls in place of their own;
-  //  - all three answer the grid's mute / volume / quality-limit commands and report their state,
+  //  - each gets kickstiny-style controls in place of its own;
+  //  - each answer the grid's mute / volume / quality-limit commands and report their state,
   //    which is what makes Kick's sound switch instantly.
   // YouTube enforces Trusted Types, so everything in-frame is built with createElement.
   function embeddedOnDgg() {
@@ -1934,16 +1951,15 @@
   }
 
   // Talk to the grid on destiny.gg: receive commands, report state.
-  function linkToGrid(dgg, onCmd) {
+  function linkToGrid(dgg, onCmd, onInfo = null) {
     let inGrid = false;
     window.addEventListener('message', (ev) => {
       if (ev.source !== window.parent || ev.origin !== dgg) return;
       const d = ev.data;
       if (d && d.dggm === 1 && d.cmd) {
         inGrid = true; // the grid talks to its own players only, never to the site's single player
-        document.documentElement.classList.add('ks-in-grid');
         onCmd(d.cmd);
-      }
+      } else if (d && d.dggm === 1 && d.info && onInfo) onInfo(d.info);
     });
     // The grid's 1-4 keys keep working after a click has put the keyboard inside this player.
     window.addEventListener('keydown', (ev) => {
@@ -1954,6 +1970,13 @@
       ev.stopImmediatePropagation();
       window.parent.postMessage({ dggm: 1, key: ev.key }, dgg);
     }, true);
+    // The grid's tabs fade while the mouse rests; tell it when it moves in here.
+    let told = 0;
+    for (const n of ['mousemove', 'touchstart']) window.addEventListener(n, () => {
+      if (!inGrid || Date.now() - told < 1000) return;
+      told = Date.now();
+      window.parent.postMessage({ dggm: 1, moved: 1 }, dgg);
+    }, { capture: true, passive: true });
     let last = '';
     return (state) => {
       const s = JSON.stringify(state);
@@ -2017,13 +2040,14 @@
         opacity: 1; transition: opacity 200ms cubic-bezier(0.165, 0.84, 0.44, 1); }
       .ks--idle .ks__bar { opacity: 0; pointer-events: none; }
       .ks__row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-      .ks__left, .ks__right { display: flex; align-items: center; gap: 8px; }
-      .ks__center { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; max-width: 45%; }
-      .ks-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
-      .ks-info__name { display: flex; align-items: center; gap: 4px; min-width: 0; font: 700 14.08px/20px "JetBrains Mono", ui-monospace, monospace; }
-      .ks-info__name span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 20ch; }
+      .ks__left, .ks__right { display: flex; align-items: center; gap: 8px; flex: none; }
+      .ks__center { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; }
+      .ks-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .ks-info__name { display: flex; align-items: center; gap: 6px; min-width: 0; flex: none; max-width: 100%; font: 700 14.08px/20px "JetBrains Mono", ui-monospace, monospace; }
+      .ks-info__name span:last-child, .ks-info__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
       .ks-info__dot { flex: none; width: 8px; height: 8px; border-radius: 999px; background: #8c333a; animation: ks-pulse 5s ease-in-out infinite; }
-      .ks-info__meta { font: 400 14.08px/20px "JetBrains Mono", ui-monospace, monospace; color: #777b84; white-space: nowrap; }
+      .ks-info__title { font: 500 13px/20px Inter, system-ui, sans-serif; color: #afb3ba; }
+      .ks-info__title:empty { display: none; }
       @keyframes ks-pulse { 0%, 100% { background-color: #8c333a; } 50% { background-color: #e5484d; } }
       .ks-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
         height: 40px; aspect-ratio: 1 / 1; padding: 0; border: 0; border-radius: 10px; background: none; color: #edeef0;
@@ -2042,7 +2066,9 @@
       .ks-vol { display: flex; align-items: center; gap: 4px; }
       .ks-vol .ks-slider { opacity: 0; transition: opacity 150ms ease; }
       .ks-vol:hover .ks-slider, .ks-vol:focus-within .ks-slider { opacity: 1; }
-      .ks-slider { -webkit-appearance: none; appearance: none; width: 100px; height: 20px; margin: 0; padding: 0; background: transparent; cursor: pointer; --v: 0%; }
+      .ks-slider { -webkit-appearance: none; appearance: none; width: 100px; height: 20px; margin: 0; padding: 0; cursor: pointer; --v: 0%; }
+      /* The players' own pages style every text box and slider: YouTube's draws a line under them. */
+      .ks input.ks-slider, .ks input.ks-slider:hover, .ks input.ks-slider:focus { border: 0 !important; box-shadow: none !important; background: transparent !important; min-height: 0; }
       .ks-slider::-webkit-slider-runnable-track { height: 3px; border-radius: 999px; background: linear-gradient(#edeef0, #edeef0) 0 / var(--v) 100% no-repeat, #777b84; }
       .ks-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; margin-top: calc((3px - 16px) / 2); border-radius: 10px; background: #edeef0; }
       .ks-slider::-moz-range-track { height: 3px; border-radius: 999px; background: #777b84; }
@@ -2053,6 +2079,20 @@
       .ks__seek[hidden] { display: none; }
       .ks__seek .ks-slider { flex: 1; width: auto; }
       .ks__time { font: 400 12px/16px "JetBrains Mono", ui-monospace, monospace; color: #afb3ba; white-space: nowrap; min-width: 3ch; }
+      .ks__time:empty { display: none; }
+      .ks__track { position: relative; flex: 1; min-width: 0; display: flex; }
+      .ks__peek { position: absolute; bottom: calc(100% + 2px); transform: translateX(-50%); padding: 2px 6px; border-radius: 6px; background: #edeef0; color: #111113;
+        font: 600 12px/16px "JetBrains Mono", ui-monospace, monospace; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity 150ms ease; }
+      .ks__track:hover .ks__peek:not(:empty) { opacity: 1; }
+      .ks__peek:empty { padding: 0; }
+      .ks-live { display: flex; align-items: center; gap: 6px; padding: 2px 6px; margin-right: -6px; border: 0; border-radius: 6px; background: none; color: #afb3ba; cursor: pointer;
+        font: 700 12px/16px "JetBrains Mono", ui-monospace, monospace; }
+      .ks-live::before { content: ""; width: 8px; height: 8px; border-radius: 999px; background: #777b84; }
+      .ks-live:hover { background: #2e3135; color: #edeef0; }
+      .ks-live:focus-visible { outline: 2px solid #edeef0; outline-offset: -2px; }
+      .ks-live--now { color: #edeef0; cursor: default; }
+      .ks-live--now::before { background: #e5484d; }
+      .ks-live[hidden] { display: none; }
       .ks-menu { position: absolute; right: 0; bottom: calc(100% + 8px); min-width: 220px; max-height: calc(100vh - 96px); overflow-y: auto;
         display: flex; flex-direction: column; gap: 4px; padding: 8px; background: #18191b; border: 1px solid #363a3f;
         border-radius: 12px; animation: ks-open 200ms cubic-bezier(0.165, 0.84, 0.44, 1); scrollbar-width: thin; scrollbar-color: #363a3f transparent; }
@@ -2073,14 +2113,15 @@
       .ks-switch::before { content: ""; position: absolute; left: 4px; bottom: 4px; width: 12px; height: 12px; border-radius: 50%; background: #edeef0; transition: transform 200ms cubic-bezier(0.165, 0.84, 0.44, 1); }
       [aria-checked="true"] > .ks-switch { background: #0090ff; box-shadow: none; }
       [aria-checked="true"] > .ks-switch::before { transform: translateX(12px); }
-      html.ks-in-grid .ks__center { display: none; } /* the grid's own bar names the stream */
-      @media (max-width: 840px) { .ks-info__meta { display: none; } }
-      @media (max-width: 560px) { .ks__center { display: none; } .ks__time--dur { display: none; } }
+      /* Narrow players: the title goes under the name, then both go. */
+      @media (max-width: 760px) { .ks-info { flex-direction: column; align-items: center; gap: 0; } .ks-info__title { max-width: 100%; font-size: 12px; line-height: 16px; } }
+      @media (max-width: 560px) { .ks__time--dur { display: none; } }
+      @media (max-width: 360px) { .ks__center { display: none; } }
       @media (max-width: 410px) { .ks-vol .ks-slider { display: none !important; } .ks__bar { inset-inline: 8px; bottom: 8px; } }
       @media (max-width: 300px) { .ks__bar { padding: 2px; } .ks__left, .ks__right { gap: 2px; } .ks-btn { height: 32px; border-radius: 8px; } .ks-btn svg { width: 18px; height: 18px; } }
       @media (max-height: 160px) { .ks__seek { display: none; } }
       /* Tiny players (small grid tiles on a zoomed-in page): keep play, mute and then settings. */
-      @media (max-width: 200px) { .ks-info, .ks__time { display: none !important; } .ks__right > :not(:first-child) { display: none; } .ks__bar { inset-inline: 4px; bottom: 4px; } }
+      @media (max-width: 200px) { .ks__time { display: none !important; } .ks__right > :not(:first-child) { display: none; } .ks__bar { inset-inline: 4px; bottom: 4px; } }
       @media (max-width: 140px) { .ks__right { display: none; } }
     `;
     return { ksSvg, ksEl, ksFmt, KS_CSS };
@@ -2117,7 +2158,14 @@
     Object.assign(seek, { type: 'range', min: '0', max: '1000', step: '1', value: '0' });
     seek.setAttribute('aria-label', 'Seek');
     const tDur = ksEl('span', 'ks__time ks__time--dur', '0:00');
-    seekRow.append(tCur, seek, tDur);
+    const track = ksEl('div', 'ks__track');
+    const peek = ksEl('span', 'ks__peek', '');
+    track.append(seek, peek);
+    // Live streams end in LIVE instead of a length; press it to catch up after rewinding.
+    const liveBtn = ksEl('button', 'ks-live', 'LIVE');
+    liveBtn.type = 'button';
+    liveBtn.addEventListener('click', (ev) => { ev.stopPropagation(); goLive(); });
+    seekRow.append(tCur, track, tDur, liveBtn);
     const row = ksEl('div', 'ks__row');
     const left = ksEl('div', 'ks__left');
     const center = ksEl('div', 'ks__center');
@@ -2146,8 +2194,8 @@
     const dot = ksEl('span', 'ks-info__dot');
     const nameText = ksEl('span', '', '');
     name.append(dot, nameText);
-    const meta = ksEl('span', 'ks-info__meta', '');
-    info.append(name, meta);
+    const titleText = ksEl('span', 'ks-info__title', '');
+    info.append(name, titleText);
     center.append(info);
     const settingsWrap = ksEl('div', '');
     settingsWrap.style.position = 'relative';
@@ -2193,8 +2241,40 @@
       a.setVolume(v); if (v > 0) a.unmute(); else a.mute();
       sync();
     }, { passive: false });
-    seek.addEventListener('input', () => { seeking = true; tCur.textContent = ksFmt((Number(seek.value) / 1000) * a.duration()); paint(seek, Number(seek.value) / 10); });
-    seek.addEventListener('change', () => { a.seek((Number(seek.value) / 1000) * a.duration()); seeking = false; show(); });
+    // Seeking. a.range() is { start, end, cur, live, atLive } in seconds, or null when the stream can't
+    // be moved in. A live stream counts back from now ("-1:30").
+    let hold = null; // where we just jumped to, shown until the player gets there
+    const at = (r) => r.start + (Number(seek.value) / 1000) * (r.end - r.start);
+    const label = (r, t) => (r.live ? (r.end - t < 3 ? 'LIVE' : `-${ksFmt(r.end - t)}`) : ksFmt(t));
+    function seekTo(t) {
+      const r = a.range();
+      if (!r) return;
+      if (r.live && r.end - t < 5) { goLive(); return; }
+      t = Math.max(r.start, Math.min(r.end, t));
+      hold = { t, until: Date.now() + 8000 };
+      a.seek(t);
+      show(); sync();
+    }
+    function goLive() {
+      hold = null;
+      const r = a.range();
+      if (r && r.live && !r.atLive) a.goLive();
+      if (!a.isPlaying()) a.play();
+      show(); setTimeout(sync, 50);
+    }
+    // (Kick's recording ends a little before live, so the first step back from live is longer.)
+    const nudge = (d) => { const r = a.range(); if (r && !(r.live && r.atLive && d > 0)) seekTo(r.live && r.atLive && !hold ? r.end - Math.max(-d, r.step || 5) : (hold ? hold.t : r.cur) + d); show(); };
+    seek.addEventListener('input', () => { const r = a.range(); if (!r) return; seeking = true; tCur.textContent = label(r, at(r)); paint(seek, Number(seek.value) / 10); });
+    seek.addEventListener('change', () => { const r = a.range(); seeking = false; if (r) seekTo(at(r)); });
+    track.addEventListener('mousemove', (ev) => {
+      const r = a.range();
+      const b = seek.getBoundingClientRect();
+      if (!r || !b.width) return;
+      // The knob is 16px wide, so its centre runs from 8px in to 8px before the end.
+      const f = Math.max(0, Math.min(1, (ev.clientX - b.left - 8) / (b.width - 16)));
+      peek.textContent = label(r, r.start + f * (r.end - r.start));
+      peek.style.left = `${8 + f * (b.width - 16)}px`;
+    });
 
     // settings menu (kickstiny MainMenu / QualityMenu)
     let page = 'main';
@@ -2286,8 +2366,7 @@
       const k = ev.key.toLowerCase();
       const handled = { ' ': togglePlay, k: togglePlay, m: toggleMute, f: toggleFullscreen,
         escape: () => (!menu.hidden ? toggleMenu(false) : null),
-        arrowleft: () => { if (!a.isLive()) a.seek(Math.max(0, a.current() - 5)); show(); },
-        arrowright: () => { if (!a.isLive()) a.seek(a.current() + 5); show(); },
+        arrowleft: () => nudge(-5), arrowright: () => nudge(5),
       }[k];
       if (!handled) return;
       ev.preventDefault();
@@ -2312,17 +2391,24 @@
       if (title !== lastTitle) {
         lastTitle = title;
         nameText.textContent = author;
-        info.title = a.title() || author;
+        titleText.textContent = a.title();
+        info.title = [author, a.title()].filter(Boolean).join(' · ');
         dot.style.display = live ? '' : 'none';
       }
-      seekRow.hidden = live || !a.duration();
-      meta.textContent = live ? 'LIVE' : ''; // videos show their time on the seek row instead
-      if (!live && !seeking) {
-        const cur = a.current() || 0;
-        const dur = a.duration() || 0;
-        tCur.textContent = ksFmt(cur);
-        tDur.textContent = ksFmt(dur);
-        const pct = dur ? (cur / dur) * 100 : 0;
+      const r = a.range();
+      seekRow.hidden = !r;
+      if (r && !seeking) {
+        if (hold && (Math.abs(r.cur - hold.t) < 3 || Date.now() > hold.until)) hold = null;
+        const cur = hold ? hold.t : r.cur;
+        const now = r.live && r.atLive && !hold;
+        // At live: how far back you can go. (The width is kept, so the slider doesn't move under the mouse.)
+        tCur.textContent = now ? ksFmt(r.end - r.start) : label(r, cur);
+        if (r.live) tCur.style.minWidth = `${ksFmt(r.end - r.start).length + 1}ch`;
+        tDur.textContent = r.live ? '' : ksFmt(r.end);
+        liveBtn.hidden = !r.live;
+        liveBtn.classList.toggle('ks-live--now', now);
+        liveBtn.title = now ? '' : 'Go to live';
+        const pct = now ? 100 : Math.max(0, Math.min(100, ((cur - r.start) / (r.end - r.start)) * 100));
         seek.value = String(Math.round(pct * 10));
         paint(seek, pct);
       }
@@ -2337,7 +2423,7 @@
     sync();
     show();
     window.dggKs = { root, sync, userQuality: () => quality }; // for tests
-    return { userQuality: () => quality };
+    return { userQuality: () => quality, setQuality: () => a.setQuality(quality) };
   }
 
   // ----- YouTube -----
@@ -2364,7 +2450,15 @@
         isMuted: () => mp.isMuted(), mute: () => mp.mute(), unmute: () => mp.unMute(),
         getVolume: () => mp.getVolume(), setVolume: (v) => mp.setVolume(v),
         isLive, author: () => data().author || 'YouTube', title: () => data().title || '',
-        current: () => mp.getCurrentTime(), duration: () => mp.getDuration(), seek: (t) => mp.seekTo(t, true),
+        range: () => {
+          if (!isLive()) { const end = mp.getDuration(); return end ? { start: 0, end, cur: mp.getCurrentTime() || 0 } : null; }
+          // Live: as far back as the channel allows (YouTube's "DVR", up to 12 hours).
+          const p = typeof mp.getProgressState === 'function' ? mp.getProgressState() : null;
+          if (!p || p.allowSeeking === false || !(p.seekableEnd - p.seekableStart > 30)) return null;
+          return { start: p.seekableStart, end: p.seekableEnd, cur: p.current, live: true, atLive: !!p.isAtLiveHead || p.seekableEnd - p.current < 5 };
+        },
+        seek: (t) => mp.seekTo(t, true),
+        goLive: () => { if (typeof mp.seekToLiveHead === 'function') mp.seekToLiveHead(); else mp.seekTo(mp.getProgressState().seekableEnd, true); },
         qualities: () => (mp.getAvailableQualityLevels() || []).filter((q) => QUALITY[q]).map((q) => ({ value: q, label: QUALITY[q] })),
         currentQualityLabel: () => QUALITY[mp.getPlaybackQuality && mp.getPlaybackQuality()] || '',
         setQuality: (q) => mp.setPlaybackQualityRange(q, q),
@@ -2417,26 +2511,121 @@
     return null;
   }
 
-  // Kick keeps its own controls, so it only gets a pop-out button: at the right edge, halfway up,
-  // clear of Kick's own, and only while the pointer is moving.
-  function kickPopOut(getVideo) {
-    if (!document.pictureInPictureEnabled) return;
-    const { ksSvg, ksEl, KS_CSS } = ksKit();
-    const st = document.createElement('style');
-    st.textContent = `${KS_CSS} .ks-pop { position: fixed; right: 8px; top: calc(50% - 16px); z-index: 2147483000; height: 32px; background: #18191b; border: 1px solid #363a3f; opacity: 0; pointer-events: none; }
-      .ks-pop--on { opacity: 1; pointer-events: auto; }`;
-    document.head.appendChild(st);
-    const b = ksEl('button', 'ks-btn ks-pop');
-    b.type = 'button';
-    b.title = 'Pop out';
-    b.setAttribute('aria-label', 'Pop out');
-    b.appendChild(ksSvg('popout', 16));
-    b.addEventListener('click', (ev) => { ev.stopPropagation(); const v = getVideo(); if (v) togglePopOut(v); });
-    document.body.appendChild(b);
-    let timer = 0;
-    const off = () => b.classList.remove('ks-pop--on');
-    document.addEventListener('mousemove', () => { b.classList.add('ks-pop--on'); clearTimeout(timer); timer = setTimeout(off, 2500); });
-    document.addEventListener('mouseleave', off);
+  // What Kick's own page knows, read from its React components: the channel and stream, and the
+  // address of the recording Kick makes while a stream is live.
+  function kickPageData() {
+    const v = document.querySelector('video');
+    const k = v && Object.keys(v).find((x) => x.startsWith('__reactFiber$'));
+    const out = { channel: null, recording: '' };
+    for (let f = k && v[k], n = 0; f && n < 300; f = f.return, n++) {
+      if (!out.channel && f.memoizedProps && f.memoizedProps.channelData) out.channel = f.memoizedProps.channelData;
+      if (f.tag !== 0) continue;
+      for (let h = f.memoizedState; h && typeof h === 'object' && !out.recording; h = h.next) {
+        const m = Array.isArray(h.memoizedState) ? h.memoizedState[0] : null; // useMemo keeps [value, deps]
+        if (m && typeof m === 'object' && m.dvr && typeof m.dvr.playbackUrl === 'string') out.recording = m.dvr.playbackUrl;
+      }
+    }
+    return out;
+  }
+
+  // Rewinding a live Kick stream. The live feed itself only holds a few seconds, so to go back we have
+  // Kick's player load the recording Kick keeps while streaming, and the live feed again to catch up.
+  // The recording grows every half a minute, ends a little behind live, and is fixed once loaded, so
+  // it's loaded again when playback nears its end.
+  function kickRewind(core, video, onSwitch) {
+    const STEP = 90; // seconds; any closer to live and there isn't always enough recording to play
+    const MARGIN = 8; // never play right to its end: Kick would then show its offline page
+    const page = kickPageData();
+    const stream = (page.channel && page.channel.livestream) || {};
+    const began = Date.parse(`${String(stream.start_time || '').replace(' ', 'T')}Z`) / 1000;
+    const now = () => Date.now() / 1000;
+    let master = '';
+    let list = ''; // one quality's list of files, for how long the recording has become
+    let head = null; // { t, at }: where live was, and when
+    let rec = null; // the loaded recording: { len, at (when loaded) }
+    let behind = false; // playing the recording rather than live
+    let pending = null; // { t } while a recording loads
+    let turn = 0;
+    // Kick's address for the recording expires after an hour; the files it lists don't.
+    if (page.recording && began) {
+      fetch(page.recording).then((r) => (r.ok ? r.text() : '')).then((m) => {
+        const first = m.split('\n').find((l) => /^https:\/\/.+\/[^/]+\/playlist\.m3u8/.test(l));
+        list = first || '';
+        if (first) master = first.replace(/\/[^/]+\/playlist\.m3u8.*$/, '/master.m3u8');
+      }).catch(() => {});
+    }
+    const edge = () => (head ? head.t + now() - head.at : now() - began);
+    function load(t, more = false) {
+      const mine = ++turn;
+      const back = edge() - t;
+      const old = rec;
+      const playing = more || !core.isPaused();
+      const behindBefore = behind;
+      let since = 0;
+      behind = true;
+      pending = { t };
+      const stop = () => { core.removeEventListener('PlayerStateChanged', ready); clearTimeout(timer); };
+      const ready = (state) => {
+        if (mine !== turn) { stop(); return; }
+        if (state !== 'Ready') return;
+        const len = core.getDuration();
+        // The new length arrives a moment later; until then this is still the last one.
+        since = since || Date.now();
+        const stale = behindBefore && old && len === old.len && Date.now() - since < 1500;
+        if (!(len > 0 && len < Infinity) || stale) { setTimeout(ready, 50, state); return; }
+        stop();
+        if (more && old && len < old.len + 5) { live(); return; }
+        const e = edge();
+        if (!(e > len && e < len + 90)) head = { t: len + 30, at: now() }; // breaks in the stream, or a wrong clock
+        rec = { len, grown: 0 };
+        const to = more ? t : Math.max(0, Math.min(len - MARGIN - 30, edge() - back));
+        pending = null;
+        core.seekTo(to);
+        if (playing) core.play();
+        onSwitch();
+      };
+      const timer = setTimeout(() => { if (mine === turn) { stop(); live(); } }, 12000);
+      core.addEventListener('PlayerStateChanged', ready);
+      core.load(master);
+    }
+    function live() {
+      const mine = ++turn;
+      behind = false;
+      pending = null;
+      // (The live address Kick's page started with only works for ten minutes.)
+      fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(page.channel.slug)}/playback-url`, { credentials: 'omit' })
+        .then((r) => r.json()).then((j) => {
+          if (mine !== turn) return;
+          core.load(j.data);
+          core.play();
+          onSwitch();
+        }).catch(() => { if (mine === turn) location.reload(); });
+    }
+    function check() {
+      if (!behind || pending || !rec) return;
+      const left = rec.len - core.getPosition();
+      if (left < 30 && now() - checked > 4) {
+        checked = now();
+        const r = rec;
+        fetch(list, { cache: 'no-store' }).then((x) => x.text())
+          .then((x) => { r.grown = Number((x.match(/TOTAL-SECS:([\d.]+)/) || [])[1]) - r.len || 0; }).catch(() => {});
+      }
+      if (left > MARGIN) return;
+      if (rec.grown > 5) load(core.getPosition(), true); else live(); // it stopped growing: the stream is over
+    }
+    let checked = 0;
+    // Not only on a timer: browsers slow those down in background tabs.
+    video.addEventListener('timeupdate', check);
+    return {
+      page,
+      range: () => {
+        const end = master ? edge() : 0;
+        if (end < STEP * 2) return null;
+        return { start: 0, end, cur: pending ? pending.t : behind ? core.getPosition() : end, live: true, atLive: !behind, step: STEP };
+      },
+      seek: (t) => { if (behind && !pending && t < rec.len - MARGIN) core.seekTo(t); else load(Math.min(t, edge() - STEP)); },
+      live,
+    };
   }
 
   function ivsPlayerControls(platform) {
@@ -2449,39 +2638,54 @@
       if (!core || !video || !document.body) { if (Date.now() - started < 60000) setTimeout(start, 400); return; }
       const params = new URLSearchParams(location.search);
       const qualities = () => (core.getQualities() || []).slice().sort((x, y) => (y.height || 0) - (x.height || 0));
-      let bar = null;
-      if (platform === 'twitch') {
-        const channel = params.get('channel');
-        const vod = params.get('video');
-        bar = mountControlsBar({
-          storeKey: 'dggTw', video, siteLabel: 'Watch on Twitch',
+      const twitch = platform === 'twitch';
+      const vod = twitch ? params.get('video') : null;
+      const channel = twitch ? params.get('channel') : decodeURIComponent(location.pathname.split('/')[1] || '');
+      let info = {}; // name and title, from the grid page's live feed
+      const rewind = twitch ? null : kickRewind(core, video, () => { if (bar.userQuality() === 'auto') applyCap(); else bar.setQuality(); });
+      const kick = (!twitch && rewind.page.channel) || {};
+      const bar = mountControlsBar({
+        video, title: () => info.title || (kick.livestream && kick.livestream.session_title) || '',
+        isPlaying: () => !core.isPaused(), play: () => core.play(), pause: () => core.pause(),
+        isMuted: () => core.isMuted(), mute: () => core.setMuted(true), unmute: () => core.setMuted(false),
+        getVolume: () => Math.round(core.getVolume() * 100), setVolume: (v) => core.setVolume(v / 100),
+        isLive: () => !vod,
+        range: () => {
+          if (vod) { const end = core.getDuration(); return end > 0 && end < Infinity ? { start: 0, end, cur: core.getPosition() } : null; }
+          return rewind && rewind.range();
+        },
+        seek: (t) => (rewind ? rewind.seek(t) : core.seekTo(t)),
+        goLive: () => rewind && rewind.live(),
+        qualities: () => qualities().map((q) => ({ value: q.group || q.name, label: q.name })),
+        currentQualityLabel: () => (core.getQuality() || {}).name || '',
+        setQuality: (v) => {
+          if (v === 'auto') { core.setAutoQualityMode(true); return; }
+          const q = qualities().find((x) => (x.group || x.name) === v);
+          if (q) { core.setAutoQualityMode(false); core.setQuality(q); }
+        },
+        rates: () => (vod ? [0.5, 0.75, 1, 1.25, 1.5, 2] : []), rate: () => core.getPlaybackRate(), setRate: (r) => core.setPlaybackRate(r),
+        captions: () => null,
+        ...(twitch ? {
+          storeKey: 'dggTw', siteLabel: 'Watch on Twitch',
           // Twitch draws everything over the video in .video-player__overlay: hide it, except its
           // offline panel (shown with native mode anyway).
           css: `html:not(.ks-native) .video-player__overlay > *:not(.offline-embeds) { display: none !important; }`,
-          isPlaying: () => !core.isPaused(), play: () => core.play(), pause: () => core.pause(),
-          isMuted: () => core.isMuted(), mute: () => core.setMuted(true), unmute: () => core.setMuted(false),
-          getVolume: () => Math.round(core.getVolume() * 100), setVolume: (v) => core.setVolume(v / 100),
-          isLive: () => !!channel, author: () => (core.getLoadedChannelLogin && core.getLoadedChannelLogin()) || channel || 'Twitch', title: () => '',
-          current: () => core.getPosition(), duration: () => (channel ? 0 : core.getDuration()), seek: (t) => core.seekTo && core.seekTo(t),
-          qualities: () => qualities().map((q) => ({ value: q.group, label: q.name })),
-          currentQualityLabel: () => (core.getQuality() || {}).name || '',
-          setQuality: (v) => {
-            if (v === 'auto') { core.setAutoQualityMode(true); return; }
-            const q = qualities().find((x) => x.group === v);
-            if (q) { core.setAutoQualityMode(false); core.setQuality(q); }
-          },
-          rates: () => (channel ? [] : [0.5, 0.75, 1, 1.25, 1.5, 2]), rate: () => core.getPlaybackRate(), setRate: (r) => core.setPlaybackRate(r),
-          captions: () => null,
+          author: () => info.name || (core.getLoadedChannelLogin && core.getLoadedChannelLogin()) || channel || 'Twitch',
           openSite: () => window.open(vod ? `https://www.twitch.tv/videos/${encodeURIComponent(vod.replace(/^v/, ''))}` : `https://www.twitch.tv/${encodeURIComponent(channel || '')}`, '_blank', 'noopener'),
           // ads, the offline panel and content-warning gates keep Twitch's own UI
           native: () => !!document.querySelector('[data-a-target="video-ad-label"], [data-a-target="video-ad-countdown"], .offline-embeds, [data-a-target*="content-classification"], [data-a-target*="mature"]'),
-        });
-      }
-      if (platform === 'kick') kickPopOut(() => (core.getHTMLVideoElement && core.getHTMLVideoElement()) || document.querySelector('video'));
+        } : {
+          storeKey: 'dggKick', siteLabel: 'Watch on Kick',
+          css: `html:not(.ks-native) .z-controls { display: none !important; }`,
+          author: () => info.name || (kick.user && kick.user.username) || channel || 'Kick',
+          openSite: () => window.open(`https://kick.com/${encodeURIComponent(channel)}`, '_blank', 'noopener'),
+          native: () => !video.isConnected, // Kick's own offline page
+        }),
+      });
       // Grid commands: mute, volume, and a 480p limit for small tiles (only while quality is Auto).
       let cap = 'none';
       const applyCap = () => {
-        if (!core.setAutoMaxQuality || !core.isAutoQualityMode() || (bar && bar.userQuality() !== 'auto')) return;
+        if (!core.setAutoMaxQuality || !core.isAutoQualityMode() || bar.userQuality() !== 'auto') return;
         const qs = qualities();
         if (!qs.length) return;
         const max = cap === 'low' ? qs.find((q) => q.height && q.height <= 480) || qs[qs.length - 1] : qs[0];
@@ -2499,7 +2703,7 @@
         if ('muted' in cmd) core.setMuted(!!cmd.muted);
         if ('volume' in cmd) core.setVolume(Math.max(0, Math.min(1, cmd.volume / 100)));
         if (cmd.cap) { cap = cmd.cap; applyCap(); }
-      });
+      }, (i) => { info = i; });
       let lastCount = 0;
       setInterval(() => {
         const qs = qualities();
