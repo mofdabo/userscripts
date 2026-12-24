@@ -88,9 +88,6 @@ const cards = scripts.map((s) => `
           ${s.preview ? `<div class="preview">${s.preview}</div>` : `<div class="preview preview-name display" aria-hidden="true">${esc(s.name)}</div>`}
         </article>`).join('\n');
 
-const home = 'https://mdabo.me';
-const links = ['About', 'Dashboard', 'Blog', 'Projects', 'Games', 'Contact']
-  .map((l) => `<a href="${home}/${l.toLowerCase()}">${l}</a>`).join('');
 const css = readFileSync(join(root, 'site', 'style.css'), 'utf8');
 const description = 'Small scripts that add features to the websites I use. Install with Tampermonkey or Violentmonkey.';
 
@@ -99,9 +96,9 @@ const html = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Userscripts | M. Dabo</title>
+  <title>Userscripts</title>
   <meta name="description" content="${description}">
-  <meta property="og:title" content="Userscripts by M. Dabo">
+  <meta property="og:title" content="Userscripts">
   <meta property="og:description" content="${description}">
   <meta property="og:url" content="${esc(baseUrl)}/">
   <meta name="theme-color" content="#f4f3ef">
@@ -110,7 +107,7 @@ const html = `<!DOCTYPE html>
   <style>
 ${css}  </style>
   <script>
-    // Light unless the visitor chose dark, like mdabo.me. Runs before paint, so there's no flash.
+    // Light unless the visitor chose dark. Runs before paint, so there's no flash.
     function setTheme(dark) {
       document.documentElement.classList.toggle('dark', dark);
       document.querySelector('meta[name="theme-color"]').content = dark ? '#121311' : '#f4f3ef';
@@ -122,8 +119,7 @@ ${css}  </style>
   <a class="skip" href="#main">Skip to content</a>
   <header class="top">
     <div class="wrap">
-      <a class="home" href="${home}"><img src="assets/robot-logo.webp" width="44" height="44" alt="">mdabo.me</a>
-      <nav class="links" aria-label="mdabo.me">${links}</nav>
+      <a class="home" href="./"><img src="assets/favicon.svg" width="36" height="36" alt="">Userscripts</a>
       <div class="tools">
         <button class="icon-button" id="theme" type="button" aria-label="Switch between light and dark">
           <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -161,11 +157,7 @@ ${cards || '        <p>No scripts yet.</p>'}
   </main>
   <footer>
     <div class="wrap">
-      <div>
-        <p class="display">M. Dabo</p>
-        <p>Unofficial. Not affiliated with the sites these scripts run on.</p>
-      </div>
-      <nav class="links" aria-label="Footer">${links}</nav>
+      <p>Unofficial. Not affiliated with the sites these scripts run on.</p>
     </div>
   </footer>
   <script>
