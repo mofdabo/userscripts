@@ -101,6 +101,12 @@ const html = `<!DOCTYPE html>
   <meta property="og:title" content="Userscripts">
   <meta property="og:description" content="${description}">
   <meta property="og:url" content="${esc(baseUrl)}/">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="${esc(baseUrl)}/assets/preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Userscripts: small scripts that add features to the websites I use.">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="theme-color" content="#f4f3ef">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <link rel="preload" href="assets/anton.woff2" as="font" type="font/woff2" crossorigin>
